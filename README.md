@@ -234,7 +234,8 @@ entries.
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/pytest                      # parser, alias resolution, API, import
+.venv/bin/pytest
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
 DB_PATH=./data/dev/gifts.db BACKUP_TIME=off \
   .venv/bin/uvicorn app.main:app_factory --factory --reload --port 8765
 ```
@@ -242,13 +243,5 @@ DB_PATH=./data/dev/gifts.db BACKUP_TIME=off \
 To send a user header while testing locally:
 `curl -H 'X-authentik-username: me' localhost:8765/api/meta`.
 
-Layout:
-
-```
-app/          FastAPI app: main.py (routes), db.py (connection + migrations),
-              search.py (query parser + SQL), people.py (aliases, merge),
-              gifts.py (CRUD + CSV), backup.py, migrations/*.sql
-static/       index.html, app.js, style.css, sw.js, manifest, icons
-scripts/      import_csv.py, make_icons.py
-tests/
-```
+Code layout, conventions, testing expectations and the commit format are in
+[AGENTS.md](AGENTS.md).
