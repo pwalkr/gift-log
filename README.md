@@ -119,6 +119,11 @@ itself, not split between its members.
   A group can't contain another group, so a person who becomes a group leaves
   their groups, and a group that becomes a person loses its member list.
 
+**People list order.** The People tab lists the people you exchange gifts
+with most, and most recently, first. Each gift counts less the older it is: it
+halves every 2 years. Tap **A–Z** for alphabetical order; the phone remembers
+your choice.
+
 **Search syntax**
 
 | You type | Means |

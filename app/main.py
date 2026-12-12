@@ -28,6 +28,22 @@ from .config import Settings
 
 log = logging.getLogger("giftlog")
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+class AppFiles(StaticFiles):
+    """Static files that browsers must revalidate before reusing.
+
+    Without a Cache-Control header browsers cache heuristically, so after an
+    upgrade a phone could pair the new index.html with an old app.js/style.css.
+    `no-cache` still allows caching; an unchanged file costs one 304 request.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 PHOTO_NAME_RE = re.compile(r"^[0-9]+-[0-9a-f]{8}\.jpg$")
 
 
@@ -398,7 +414,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def index():
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
-    app.mount("/", StaticFiles(directory=STATIC_DIR), name="static")
+    app.mount("/", AppFiles(directory=STATIC_DIR), name="static")
     return app
 
 

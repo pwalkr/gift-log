@@ -540,6 +540,38 @@ function setupServiceWorker() {
   }
 }
 
+/* ================================================================ keyboard */
+
+/** On touch devices, hide the tab bar while the on-screen keyboard is open so
+ *  Save sits right above it.
+ *
+ *  A focused text field alone isn't enough: Android doesn't open the keyboard
+ *  for a field focused by script (like the autofocused Gift field on load), so
+ *  that left the tab bar hidden with no keyboard on screen. Instead we treat
+ *  the keyboard as open when a text field has focus *and* the visible height
+ *  has shrunk well below the tallest height seen in this orientation. */
+function watchKeyboard() {
+  if (!matchMedia("(pointer: coarse)").matches) return;  // mouse/keyboard: bar always stays
+  const vv = window.visualViewport;
+  const height = () => Math.min(window.innerHeight, vv ? vv.height : Infinity);
+  let full = height();
+  const update = () => {
+    const h = height();
+    full = Math.max(full, h);
+    const field = document.activeElement && document.activeElement.matches("input:not([type=file]), textarea");
+    document.body.classList.toggle("typing", !!field && h < full - 150);
+  };
+  window.addEventListener("resize", update);
+  if (vv) vv.addEventListener("resize", update);
+  document.addEventListener("focusin", update);
+  // Let focus settle (e.g. tapping from one field to the next) before deciding.
+  document.addEventListener("focusout", () => setTimeout(update, 50));
+  // A new orientation has a new full height; re-learn it.
+  const reset = () => setTimeout(() => { full = height(); update(); }, 300);
+  if (screen.orientation) screen.orientation.addEventListener("change", reset);
+  else window.addEventListener("orientationchange", reset);
+}
+
 /* ================================================================ app */
 
 const App = {
@@ -565,18 +597,7 @@ const App = {
       this.tab(b.dataset.tab);
     }));
 
-    // On touch devices, hide the tab bar while the on-screen keyboard is up so
-    // Save sits right above it. With a mouse/keyboard there's nothing to make
-    // room for, so the bar always stays.
-    const touch = matchMedia("(pointer: coarse)").matches;
-    document.addEventListener("focusin", (e) => {
-      if (touch && e.target.matches("input:not([type=file]), textarea")) document.body.classList.add("typing");
-    });
-    document.addEventListener("focusout", () => setTimeout(() => {
-      if (!document.activeElement || !document.activeElement.matches("input, textarea")) {
-        document.body.classList.remove("typing");
-      }
-    }, 50));
+    watchKeyboard();
 
     const params = new URLSearchParams(location.search);
     this.tab(params.get("tab") || "add");
@@ -585,7 +606,8 @@ const App = {
     Outbox.renderBadge();
     try {
       this.meta = await api("/api/meta");
-      $("#event-notes").replaceChildren(...this.meta.event_notes.map((n) => h("option", { value: n })));
+      this.eventNotes = this.meta.event_notes;
+      this.renderNoteChips();
       if (this.meta.user) $("#whoami").textContent = `Signed in as ${this.meta.user}`;
       if (!localStorage.getItem("giftlog.lastEvent") && !this.isChristmasSeason() && this.meta.last_event) {
         this.setEvent(this.meta.last_event);
@@ -607,8 +629,9 @@ const App = {
     $$("#tabbar button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.tab === name));
     $$("#tabbar button").forEach((b) => { if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); });
     $("#main").scrollTop = 0;
-    if (name === "add" && !this.editing && focus) $("#item").focus();
-    if (name === "search") { Search.run(); if (focus) $("#q").focus(); }
+    // preventScroll: keep the top of the tab (year/event row) in view.
+    if (name === "add" && !this.editing && focus) $("#item").focus({ preventScroll: true });
+    if (name === "search") { Search.run(); if (focus) $("#q").focus({ preventScroll: true }); }
     if (name === "people") People.load();
   },
 
@@ -638,6 +661,22 @@ const App = {
   },
   get year() { return +$("#year").value; },
   get event() { return $("#event-seg [aria-checked=true]")?.dataset.event || "Christmas"; },
+  /** One-tap chips for past "Other" occasions (most used first), narrowed by
+   *  what's typed. Replaces a <datalist>, whose browser-drawn popup isn't
+   *  reliably tappable in every browser. */
+  renderNoteChips() {
+    const input = $("#event-note");
+    const q = input.value.trim().toLowerCase();
+    const notes = (this.eventNotes || [])
+      .filter((n) => n.toLowerCase() !== q && (!q || n.toLowerCase().includes(q)))
+      .slice(0, 6);
+    $("#event-note-chips").replaceChildren(...notes.map((n) => h("button", {
+      type: "button", class: "chip recent",
+      onmousedown: (e) => e.preventDefault(),  // keep the keyboard up
+      onclick: () => { input.value = n; this.renderNoteChips(); $("#item").focus(); },
+    }, n)));
+  },
+
   setEvent(ev) {
     $$("#event-seg button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.event === ev)));
     $("#event-note-wrap").hidden = ev !== "Other";
@@ -647,8 +686,9 @@ const App = {
   bindForm() {
     $$("#event-seg button").forEach((b) => b.addEventListener("click", () => {
       this.setEvent(b.dataset.event);
-      if (b.dataset.event === "Other") $("#event-note").focus();
+      if (b.dataset.event === "Other") { this.renderNoteChips(); $("#event-note").focus(); }
     }));
+    $("#event-note").addEventListener("input", () => this.renderNoteChips());
     $("#gift-form").addEventListener("submit", (e) => { e.preventDefault(); this.save(); });
     $("#item").addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); this.from.input.focus(); }
@@ -696,6 +736,7 @@ const App = {
     this.setYear(s.year);
     this.setEvent(s.event);
     $("#event-note").value = s.event_note || "";
+    this.renderNoteChips();
     $("#item").value = s.item || "";
     $("#notes").value = s.notes || "";
     this.from.set(s.from || []);
@@ -711,6 +752,7 @@ const App = {
     if (all) {
       this.to.clear();
       $("#event-note").value = "";
+      this.renderNoteChips();
     }
     this.photoBlob = null;
     this.removePhoto = false;
@@ -776,6 +818,9 @@ const App = {
       return;
     }
     localStorage.setItem("giftlog.lastEvent", s.event);
+    if (payload.event_note && !(this.eventNotes || []).some((n) => n.toLowerCase() === payload.event_note.toLowerCase())) {
+      this.eventNotes = [...(this.eventNotes || []), payload.event_note];
+    }
     this.resetForm();
     $("#item").focus();
     let photoNote = "";
@@ -1032,9 +1077,15 @@ function card(g) {
 /* ================================================================ people */
 
 const People = {
-  list: [],
+  list: [],  // from the server, most frequent/recent first
+  sort: localStorage.getItem("giftlog.peopleSort") || "frequent",
   init() {
     $("#people-filter").addEventListener("input", () => this.render());
+    $$("#people-sort .chip").forEach((c) => c.addEventListener("click", () => {
+      this.sort = c.dataset.sort;
+      localStorage.setItem("giftlog.peopleSort", this.sort);
+      this.render();
+    }));
     $("#btn-add-person").onclick = () => this.addPerson("person");
     $("#btn-add-group").onclick = () => this.addPerson("group");
     $("#btn-backup").onclick = async (e) => {
@@ -1061,9 +1112,13 @@ const People = {
       `Last nightly backup: ${when(b.auto)} · Last manual backup: ${when(b.manual)} (${(b.manual || []).length} kept)`;
   },
   render() {
+    $$("#people-sort .chip").forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.sort === this.sort)));
     const q = $("#people-filter").value.trim().toLowerCase();
-    const rows = this.list.filter((p) => !q || p.name.toLowerCase().includes(q) ||
+    let rows = this.list.filter((p) => !q || p.name.toLowerCase().includes(q) ||
       p.aliases.some((a) => a.alias.toLowerCase().includes(q)));
+    if (this.sort === "az") {
+      rows = [...rows].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    }
     $("#people-list").replaceChildren(...(rows.length ? rows.map((p) => {
       const sub = [];
       if (p.aliases.length) sub.push("aka " + p.aliases.map((a) => a.alias).join(", "));

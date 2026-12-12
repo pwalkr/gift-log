@@ -200,3 +200,20 @@ def test_resolve_name_create_missing(conn):
     with db.transaction(conn):
         row = P.resolve_name(conn, "  Aunt   Bee ", create_missing=True)
     assert row["alias"] == "Aunt Bee"
+
+
+def test_people_sorted_by_recent_frequency(conn):
+    add_person(conn, "Old Friend")
+    add_person(conn, "New Friend")
+    add_person(conn, "Aaron Nobody")
+    add_person(conn, "Emma")
+    for i in range(10):  # many gifts, long ago
+        add_gift(conn, f"old {i}", frm=["Old Friend"], to=["Emma"], year=2014)
+    for i in range(2):  # a couple this year
+        add_gift(conn, f"new {i}", frm=["New Friend"], to=["Emma"], year=2026)
+    names = [p["name"] for p in P.list_people(conn, this_year=2026)]
+    assert names == ["Emma", "New Friend", "Old Friend", "Aaron Nobody"]
+    people = {p["name"]: p for p in P.list_people(conn, this_year=2026)}
+    assert people["New Friend"]["score"] == 2.0
+    assert people["New Friend"]["last_year"] == 2026
+    assert people["Aaron Nobody"]["score"] == 0 and people["Aaron Nobody"]["last_year"] is None

@@ -286,3 +286,13 @@ def test_photo_upload_resizes(client, settings):
 
 def test_photo_path_traversal(client):
     assert client.get("/photos/..%2Fgifts.db").status_code == 404
+
+
+def test_app_files_must_be_revalidated(client):
+    """Stale app.js/style.css after an upgrade would break the page."""
+    for path in ("/", "/app.js", "/style.css", "/manifest.webmanifest", "/sw.js"):
+        r = client.get(path)
+        assert r.status_code == 200, path
+        assert r.headers["cache-control"] == "no-cache", path
+    etag = client.get("/app.js").headers["etag"]
+    assert client.get("/app.js", headers={"If-None-Match": etag}).status_code == 304

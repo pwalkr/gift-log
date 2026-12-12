@@ -39,9 +39,9 @@
           </div>
         </div>
         <div id="event-note-wrap" hidden>
-          <input id="event-note" class="input" placeholder="Occasion (e.g. Easter)" list="event-notes"
+          <input id="event-note" class="input" placeholder="Occasion (e.g. Easter)"
                  autocapitalize="words" enterkeyhint="next" maxlength="200">
-          <datalist id="event-notes"></datalist>
+          <div class="chips" id="event-note-chips" aria-label="Past occasions"></div>
         </div>
 
         <label class="field">
@@ -112,6 +112,10 @@
                autocapitalize="none">
         <button type="button" id="btn-add-person" class="btn secondary">+ Person</button>
         <button type="button" id="btn-add-group" class="btn secondary">+ Group</button>
+      </div>
+      <div class="chips" id="people-sort" role="group" aria-label="Sort people">
+        <button type="button" class="chip" data-sort="frequent">Frequent &amp; recent</button>
+        <button type="button" class="chip" data-sort="az">A–Z</button>
       </div>
       <ul id="people-list" class="list"></ul>
       <div class="tools">

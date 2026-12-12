@@ -8,10 +8,15 @@ group. Groups never contain groups.
 from __future__ import annotations
 
 import sqlite3
+from datetime import date
 
 from .db import like_escape
 
 KINDS = ("person", "group")
+
+# People list ranking: each gift someone gave or received counts 1, halving for
+# every HALF_LIFE_YEARS of age. A few gifts this year beat many from long ago.
+HALF_LIFE_YEARS = 2.0
 
 
 class Conflict(Exception):
@@ -81,7 +86,28 @@ def get_person(conn: sqlite3.Connection, person_id: int) -> dict:
     return p
 
 
-def list_people(conn: sqlite3.Connection) -> list[dict]:
+def activity(conn: sqlite3.Connection, this_year: int | None = None) -> dict[int, dict]:
+    """person_id -> {"score", "last_year"} from gifts they gave (any alias) or got."""
+    this_year = this_year or date.today().year
+    out: dict[int, dict] = {}
+    for pid, year, n in conn.execute(
+        """WITH involved AS (
+               SELECT gt.person_id AS pid, g.year FROM gift_to gt
+                 JOIN gifts g ON g.id = gt.gift_id
+               UNION ALL
+               SELECT a.person_id, g.year FROM gift_from gf
+                 JOIN aliases a ON a.id = gf.alias_id
+                 JOIN gifts g ON g.id = gf.gift_id)
+           SELECT pid, year, count(*) FROM involved GROUP BY pid, year"""
+    ):
+        a = out.setdefault(pid, {"score": 0.0, "last_year": year})
+        a["score"] += n * 0.5 ** (max(0, this_year - year) / HALF_LIFE_YEARS)
+        a["last_year"] = max(a["last_year"], year)
+    return out
+
+
+def list_people(conn: sqlite3.Connection, this_year: int | None = None) -> list[dict]:
+    """Everyone, most frequent/recent first (see HALF_LIFE_YEARS), then by name."""
     people = {
         r["id"]: {**dict(r), "aliases": [], "members": [], "groups": []}
         for r in conn.execute(
@@ -102,10 +128,17 @@ def list_people(conn: sqlite3.Connection) -> list[dict]:
         if g and p:
             g["members"].append({"id": p["id"], "name": p["name"]})
             p["groups"].append({"id": g["id"], "name": g["name"]})
+    act = activity(conn, this_year)
     for p in people.values():
         p["members"].sort(key=lambda x: x["name"].lower())
         p["groups"].sort(key=lambda x: x["name"].lower())
-    return list(people.values())
+        a = act.get(p["id"], {})
+        p["score"] = round(a.get("score", 0.0), 4)
+        p["last_year"] = a.get("last_year")
+    return sorted(
+        people.values(),
+        key=lambda p: (-p["score"], -(p["last_year"] or 0), p["name"].lower()),
+    )
 
 
 def find_alias(conn: sqlite3.Connection, text: str) -> sqlite3.Row | None:
