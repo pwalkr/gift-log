@@ -11,6 +11,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+# Fully pinned (generated from requirements.in), so every build gets the same versions.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 

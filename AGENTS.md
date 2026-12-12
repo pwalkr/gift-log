@@ -24,6 +24,30 @@ docker build -t giftlog .              # image build
 The dev server, tests, ruff and the Docker build need to stay green before you
 commit. `node --check static/app.js` is a quick syntax check for the frontend.
 
+## Dependencies
+
+- `requirements.in`: the direct runtime dependencies, with loose version
+  ranges. This is the file you edit.
+- `requirements.txt`: every runtime package pinned exactly, including indirect
+  ones. It's generated, so don't edit it by hand. The Dockerfile installs from
+  it.
+- `requirements-dev.txt`: `-r requirements.txt` plus pinned pytest, httpx and
+  ruff.
+
+To add or upgrade a dependency, edit `requirements.in` and regenerate the lock
+in a clean virtualenv, so dev tools don't leak in:
+
+```bash
+python3 -m venv /tmp/lock && /tmp/lock/bin/pip install -r requirements.in
+{ echo "# Generated from requirements.in — do not edit by hand."; \
+  echo "# Regenerate: see \"Dependencies\" in AGENTS.md."; \
+  /tmp/lock/bin/pip freeze --exclude-editable | sort -f; } > requirements.txt
+rm -rf /tmp/lock
+```
+
+Then run the tests, and check the image: `docker build` and `pip check`
+inside it. Commit as `build(deps): …`.
+
 ## Architecture
 
 ```

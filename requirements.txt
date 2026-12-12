@@ -1,4 +1,18 @@
-fastapi>=0.115,<1
-uvicorn>=0.30,<1
-python-multipart>=0.0.9
-pillow>=10.4
+# Generated from requirements.in — do not edit by hand.
+# Regenerate: see "Dependencies" in AGENTS.md.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.168.0
+h11==0.16.0
+idna==3.22
+opentelemetry-api==1.46.1
+pillow==13.0.0
+pydantic==2.14.4
+pydantic_core==2.50.5
+python-multipart==0.0.34
+starlette==1.10.0
+typing_extensions==4.16.0
+typing-inspection==0.4.5
+uvicorn==0.56.0
