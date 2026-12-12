@@ -1,10 +1,17 @@
-"""People and aliases: lookup, typeahead, and management (rename/merge)."""
+"""People, groups and aliases: lookup, typeahead, and management.
+
+A row in `people` is either a person or a group (`kind`). Groups have aliases
+like people and can be on gifts; `group_members` optionally lists who is in a
+group. Groups never contain groups.
+"""
 
 from __future__ import annotations
 
 import sqlite3
 
 from .db import like_escape
+
+KINDS = ("person", "group")
 
 
 class Conflict(Exception):
@@ -27,7 +34,9 @@ def clean_name(s: str) -> str:
 
 
 def get_person(conn: sqlite3.Connection, person_id: int) -> dict:
-    row = conn.execute("SELECT id, name, notes FROM people WHERE id = ?", (person_id,)).fetchone()
+    row = conn.execute(
+        "SELECT id, name, notes, kind FROM people WHERE id = ?", (person_id,)
+    ).fetchone()
     if not row:
         raise NotFound(f"person {person_id} not found")
     p = dict(row)
@@ -53,14 +62,30 @@ def get_person(conn: sqlite3.Connection, person_id: int) -> dict:
     p["gifts_to"] = conn.execute(
         "SELECT count(*) FROM gift_to WHERE person_id = ?", (person_id,)
     ).fetchone()[0]
+    p["members"] = [
+        dict(r)
+        for r in conn.execute(
+            """SELECT p.id, p.name FROM group_members gm JOIN people p ON p.id = gm.person_id
+                WHERE gm.group_id = ? ORDER BY p.name COLLATE NOCASE""",
+            (person_id,),
+        )
+    ]
+    p["groups"] = [
+        dict(r)
+        for r in conn.execute(
+            """SELECT p.id, p.name FROM group_members gm JOIN people p ON p.id = gm.group_id
+                WHERE gm.person_id = ? ORDER BY p.name COLLATE NOCASE""",
+            (person_id,),
+        )
+    ]
     return p
 
 
 def list_people(conn: sqlite3.Connection) -> list[dict]:
     people = {
-        r["id"]: {**dict(r), "aliases": []}
+        r["id"]: {**dict(r), "aliases": [], "members": [], "groups": []}
         for r in conn.execute(
-            """SELECT p.id, p.name, p.notes,
+            """SELECT p.id, p.name, p.notes, p.kind,
                       (SELECT count(DISTINCT gf.gift_id) FROM gift_from gf
                          JOIN aliases a ON a.id = gf.alias_id
                         WHERE a.person_id = p.id) AS gifts_from,
@@ -72,13 +97,21 @@ def list_people(conn: sqlite3.Connection) -> list[dict]:
         p = people.get(a["person_id"])
         if p is not None and a["alias"].lower() != p["name"].lower():
             p["aliases"].append({"id": a["id"], "alias": a["alias"]})
+    for m in conn.execute("SELECT group_id, person_id FROM group_members"):
+        g, p = people.get(m["group_id"]), people.get(m["person_id"])
+        if g and p:
+            g["members"].append({"id": p["id"], "name": p["name"]})
+            p["groups"].append({"id": g["id"], "name": g["name"]})
+    for p in people.values():
+        p["members"].sort(key=lambda x: x["name"].lower())
+        p["groups"].sort(key=lambda x: x["name"].lower())
     return list(people.values())
 
 
 def find_alias(conn: sqlite3.Connection, text: str) -> sqlite3.Row | None:
     """Exact, case-insensitive alias lookup."""
     return conn.execute(
-        """SELECT a.id AS alias_id, a.alias, p.id AS person_id, p.name
+        """SELECT a.id AS alias_id, a.alias, p.id AS person_id, p.name, p.kind
              FROM aliases a JOIN people p ON p.id = a.person_id
             WHERE a.alias = ?""",
         (clean_name(text),),
@@ -95,7 +128,7 @@ def suggest(conn: sqlite3.Connection, q: str, limit: int = 8) -> list[dict]:
         return []
     e = like_escape(q)
     rows = conn.execute(
-        r"""SELECT a.id AS alias_id, a.alias, p.id AS person_id, p.name,
+        r"""SELECT a.id AS alias_id, a.alias, p.id AS person_id, p.name, p.kind,
                    CASE WHEN a.alias = :q THEN 0
                         WHEN a.alias LIKE :prefix ESCAPE '\' THEN 1
                         WHEN a.alias LIKE :word ESCAPE '\' THEN 2
@@ -114,6 +147,7 @@ def suggest(conn: sqlite3.Connection, q: str, limit: int = 8) -> list[dict]:
             "alias": r["alias"],
             "person_id": r["person_id"],
             "name": r["name"],
+            "kind": r["kind"],
             "exact": r["rank"] == 0,
         }
         for r in rows
@@ -123,7 +157,7 @@ def suggest(conn: sqlite3.Connection, q: str, limit: int = 8) -> list[dict]:
 def recent(conn: sqlite3.Connection, side: str, limit: int = 8) -> list[dict]:
     """Recently used aliases (side='from') or people (side='to')."""
     if side == "from":
-        sql = """SELECT a.id AS alias_id, a.alias, p.id AS person_id, p.name,
+        sql = """SELECT a.id AS alias_id, a.alias, p.id AS person_id, p.name, p.kind,
                         max(g.entered_at) AS last
                    FROM gift_from gf
                    JOIN gifts g ON g.id = gf.gift_id
@@ -131,7 +165,7 @@ def recent(conn: sqlite3.Connection, side: str, limit: int = 8) -> list[dict]:
                    JOIN people p ON p.id = a.person_id
                   GROUP BY a.id ORDER BY last DESC LIMIT ?"""
     else:
-        sql = """SELECT na.id AS alias_id, p.name AS alias, p.id AS person_id, p.name,
+        sql = """SELECT na.id AS alias_id, p.name AS alias, p.id AS person_id, p.name, p.kind,
                         max(g.entered_at) AS last
                    FROM gift_to gt
                    JOIN gifts g ON g.id = gt.gift_id
@@ -144,6 +178,7 @@ def recent(conn: sqlite3.Connection, side: str, limit: int = 8) -> list[dict]:
             "alias": r["alias"],
             "person_id": r["person_id"],
             "name": r["name"],
+            "kind": r["kind"],
         }
         for r in conn.execute(sql, (limit,))
     ]
@@ -172,6 +207,40 @@ def match_people(conn: sqlite3.Connection, text: str) -> list[int]:
     return [r[0] for r in rows]
 
 
+def kinds_of(conn: sqlite3.Connection, ids: list[int]) -> dict[int, str]:
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    return dict(conn.execute(f"SELECT id, kind FROM people WHERE id IN ({marks})", ids).fetchall())
+
+
+def groups_of(conn: sqlite3.Connection, person_ids: list[int]) -> dict[int, list[int]]:
+    """group_id -> the given people who are members of it."""
+    if not person_ids:
+        return {}
+    marks = ",".join("?" * len(person_ids))
+    out: dict[int, list[int]] = {}
+    for g, p in conn.execute(
+        f"SELECT group_id, person_id FROM group_members WHERE person_id IN ({marks})",
+        person_ids,
+    ):
+        out.setdefault(g, []).append(p)
+    return out
+
+
+def members_of(conn: sqlite3.Connection, group_ids: list[int]) -> list[int]:
+    if not group_ids:
+        return []
+    marks = ",".join("?" * len(group_ids))
+    return [
+        r[0]
+        for r in conn.execute(
+            f"SELECT DISTINCT person_id FROM group_members WHERE group_id IN ({marks})",
+            group_ids,
+        )
+    ]
+
+
 # ------------------------------------------------------------- mutations
 # Callers wrap these in db.transaction().
 
@@ -185,22 +254,85 @@ def _alias_owner(conn: sqlite3.Connection, alias: str) -> dict | None:
         "name": row["name"],
         "alias": row["alias"],
         "alias_id": row["alias_id"],
+        "kind": row["kind"],
     }
 
 
-def create_person(conn: sqlite3.Connection, name: str, notes: str = "") -> int:
+def create_person(
+    conn: sqlite3.Connection,
+    name: str,
+    notes: str = "",
+    kind: str = "person",
+    member_ids: list[int] | None = None,
+) -> int:
     name = clean_name(name)
     if not name:
         raise ValueError("name is required")
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}")
+    if member_ids and kind != "group":
+        raise ValueError("only groups have members")
     owner = _alias_owner(conn, name)
     if owner:
         raise Conflict(f"'{owner['alias']}' already belongs to {owner['name']}", owner)
-    cur = conn.execute("INSERT INTO people (name, notes) VALUES (?, ?)", (name, notes or ""))
+    cur = conn.execute(
+        "INSERT INTO people (name, notes, kind) VALUES (?, ?, ?)", (name, notes or "", kind)
+    )
+    for pid in member_ids or []:
+        add_member(conn, cur.lastrowid, pid)
     return cur.lastrowid
 
 
+def _kind(conn: sqlite3.Connection, person_id: int) -> str:
+    row = conn.execute("SELECT kind FROM people WHERE id = ?", (person_id,)).fetchone()
+    if not row:
+        raise NotFound(f"person {person_id} not found")
+    return row[0]
+
+
+def add_member(conn: sqlite3.Connection, group_id: int, person_id: int) -> None:
+    if _kind(conn, group_id) != "group":
+        raise ValueError("Only groups have members")
+    if _kind(conn, person_id) != "person":
+        raise ValueError("Groups can't contain other groups")
+    conn.execute(
+        "INSERT OR IGNORE INTO group_members (group_id, person_id) VALUES (?, ?)",
+        (group_id, person_id),
+    )
+
+
+def remove_member(conn: sqlite3.Connection, group_id: int, person_id: int) -> None:
+    _kind(conn, group_id)
+    conn.execute(
+        "DELETE FROM group_members WHERE group_id = ? AND person_id = ?", (group_id, person_id)
+    )
+
+
+def set_kind(conn: sqlite3.Connection, person_id: int, kind: str) -> None:
+    """Convert a person to a group or back.
+
+    person -> group: they are removed from any groups they belonged to.
+    group -> person: the member list is cleared.
+    Gifts stay exactly as they are.
+    """
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}")
+    current = _kind(conn, person_id)
+    if current == kind:
+        return
+    if kind == "group":
+        conn.execute("DELETE FROM group_members WHERE person_id = ?", (person_id,))
+    else:
+        conn.execute("DELETE FROM group_members WHERE group_id = ?", (person_id,))
+    conn.execute("UPDATE people SET kind = ? WHERE id = ?", (kind, person_id))
+
+
 def update_person(
-    conn: sqlite3.Connection, person_id: int, name: str | None = None, notes: str | None = None
+    conn: sqlite3.Connection,
+    person_id: int,
+    name: str | None = None,
+    notes: str | None = None,
+    kind: str | None = None,
 ) -> None:
     current = conn.execute("SELECT name FROM people WHERE id = ?", (person_id,)).fetchone()
     if not current:
@@ -218,6 +350,8 @@ def update_person(
         conn.execute("UPDATE people SET name = ? WHERE id = ?", (name, person_id))
     if notes is not None:
         conn.execute("UPDATE people SET notes = ? WHERE id = ?", (notes, person_id))
+    if kind is not None:
+        set_kind(conn, person_id, kind)
 
 
 def add_alias(conn: sqlite3.Connection, person_id: int, alias: str) -> int:
@@ -276,11 +410,32 @@ def merge_people(conn: sqlite3.Connection, target_id: int, source_id: int) -> No
     """Fold `source` into `target`: all aliases and gifts move; source is deleted."""
     if target_id == source_id:
         raise ValueError("Can't merge a person into themselves")
-    src = conn.execute("SELECT id, notes FROM people WHERE id = ?", (source_id,)).fetchone()
-    tgt = conn.execute("SELECT id, notes FROM people WHERE id = ?", (target_id,)).fetchone()
+    src = conn.execute(
+        "SELECT id, name, notes, kind FROM people WHERE id = ?", (source_id,)
+    ).fetchone()
+    tgt = conn.execute(
+        "SELECT id, name, notes, kind FROM people WHERE id = ?", (target_id,)
+    ).fetchone()
     if not src or not tgt:
         raise NotFound("person not found")
+    if src["kind"] != tgt["kind"]:
+        raise ValueError(
+            f"Can't merge a {src['kind']} into a {tgt['kind']}; convert {src['name']} first"
+        )
     conn.execute("UPDATE aliases SET person_id = ? WHERE person_id = ?", (target_id, source_id))
+    # Memberships move too: a person's groups, or a group's members.
+    conn.execute(
+        """INSERT OR IGNORE INTO group_members (group_id, person_id)
+           SELECT group_id, ? FROM group_members WHERE person_id = ?""",
+        (target_id, source_id),
+    )
+    conn.execute("DELETE FROM group_members WHERE person_id = ?", (source_id,))
+    conn.execute(
+        """INSERT OR IGNORE INTO group_members (group_id, person_id)
+           SELECT ?, person_id FROM group_members WHERE group_id = ?""",
+        (target_id, source_id),
+    )
+    conn.execute("DELETE FROM group_members WHERE group_id = ?", (source_id,))
     conn.execute(
         """INSERT OR IGNORE INTO gift_to (gift_id, person_id, position)
            SELECT gift_id, ?, position FROM gift_to WHERE person_id = ?""",

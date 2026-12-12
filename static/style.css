@@ -238,3 +238,26 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / .45); }
 .toast .link-btn { color: var(--accent-soft); white-space: nowrap; }
 body.typing .toast { bottom: auto; top: calc(env(safe-area-inset-top) + 8px); }
 .toast.warn { background: var(--danger); color: #fff; }
+
+/* ------------------------------------------------------------ groups */
+.grp { font-size: .9em; margin-right: 4px; }
+.via { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 6px; }
+.tag {
+  background: var(--accent-soft); color: var(--accent); border-radius: 999px;
+  padding: 2px 10px; font-size: .8rem; font-weight: 650;
+}
+#members-toggle { margin: 0 0 8px; }
+.sheet-head h2 { overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------ ask / confirm */
+dialog.ask {
+  border: 0; padding: 0; width: min(92vw, 420px); border-radius: 16px;
+  background: var(--surface); color: var(--text); box-shadow: var(--shadow);
+}
+dialog.ask::backdrop { background: rgb(0 0 0 / .5); }
+.ask-inner { padding: 18px 16px 14px; }
+.ask-inner h2 { margin: 0 0 12px; font-size: 1.1rem; }
+.ask-inner p { margin: 0 0 14px; overflow-wrap: anywhere; }
+.ask-actions { justify-content: flex-end; margin: 14px 0 0; }
+
+.back-btn { padding: 4px 0; margin: 0 0 4px; display: block; text-align: left; overflow-wrap: anywhere; }

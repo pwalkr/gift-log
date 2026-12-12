@@ -1,6 +1,6 @@
 /* Gift Log service worker: network-first app shell with an offline fallback.
    API calls and photos are never cached here. */
-const CACHE = "giftlog-shell-v1";
+const CACHE = "giftlog-shell-v5";
 const SHELL = ["/", "/app.js", "/style.css", "/manifest.webmanifest",
   "/icons/icon-192.png", "/icons/icon-512.png"];
 

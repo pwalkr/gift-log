@@ -143,12 +143,48 @@ def resolve_phrase(conn: sqlite3.Connection, words: list[str]) -> tuple[list[int
     return [], words[1:]
 
 
+@dataclass
+class _GroupCtx:
+    include_members: bool
+    direct: set[int] = field(default_factory=set)  # ids matched by the query itself
+    via: dict[int, set[int]] = field(default_factory=dict)  # group -> matched members
+    groups_hit: set[int] = field(default_factory=set)  # groups matched directly
+
+
+def _expand(conn: sqlite3.Connection, ids: list[int], ctx: _GroupCtx) -> list[int]:
+    """Widen matched ids for group semantics.
+
+    - A matched person also matches the groups they belong to (tagged "with <group>").
+    - A matched group matches its members only when include_members is on.
+    """
+    ctx.direct.update(ids)
+    kinds = people_mod.kinds_of(conn, ids)
+    out = set(ids)
+    persons = [i for i in ids if kinds.get(i) == "person"]
+    groups = [i for i in ids if kinds.get(i) == "group"]
+    for g, members in people_mod.groups_of(conn, persons).items():
+        ctx.via.setdefault(g, set()).update(members)
+        out.add(g)
+    if groups:
+        ctx.groups_hit.update(groups)
+        if ctx.include_members:
+            out.update(people_mod.members_of(conn, groups))
+    return sorted(out)
+
+
 def _fts_query(term: str) -> str:
     return '"' + term.replace('"', '""') + '"*'
 
 
-def search(conn: sqlite3.Connection, q: str, limit: int = 200, today: date | None = None) -> dict:
+def search(
+    conn: sqlite3.Connection,
+    q: str,
+    limit: int = 200,
+    today: date | None = None,
+    include_members: bool = False,
+) -> dict:
     pq = parse_query(q, today)
+    ctx = _GroupCtx(include_members)
     where: list[str] = []
     params: list = []
     summary: dict = {"years": pq.years, "events": pq.events, "from": [], "to": [], "terms": []}
@@ -181,6 +217,7 @@ def search(conn: sqlite3.Connection, q: str, limit: int = 200, today: date | Non
             if not ids:
                 impossible = True
                 continue
+            ids = _expand(conn, ids, ctx)
             marks = ",".join("?" * len(ids))
             if side == "from":
                 where.append(
@@ -204,6 +241,7 @@ def search(conn: sqlite3.Connection, q: str, limit: int = 200, today: date | Non
         params += [e + "%", "% " + e + "%"]
         ids = people_mod.match_people(conn, t)
         if ids:
+            ids = _expand(conn, ids, ctx)
             marks = ",".join("?" * len(ids))
             ors.append(
                 f"""g.id IN (SELECT gf.gift_id FROM gift_from gf
@@ -215,6 +253,18 @@ def search(conn: sqlite3.Connection, q: str, limit: int = 200, today: date | Non
             params += ids
         where.append("(" + " OR ".join(ors) + ")")
 
+    group_names = (
+        dict(
+            conn.execute(
+                f"SELECT id, name FROM people WHERE id IN ({','.join('?' * len(ctx.groups_hit))})",
+                sorted(ctx.groups_hit),
+            ).fetchall()
+        )
+        if ctx.groups_hit
+        else {}
+    )
+    summary["groups"] = sorted(group_names.values(), key=str.lower)
+    summary["include_members"] = include_members
     if impossible:
         return {"parsed": summary, "total": 0, "results": []}
 
@@ -224,7 +274,18 @@ def search(conn: sqlite3.Connection, q: str, limit: int = 200, today: date | Non
     count = conn.execute(f"SELECT count(*) FROM ({sql})", params).fetchone()[0]
     sql += " ORDER BY g.year DESC, g.entered_at DESC, g.id DESC LIMIT ?"
     rows = conn.execute(sql, params + [limit]).fetchall()
-    return {"parsed": summary, "total": count, "results": hydrate(conn, rows)}
+    results = hydrate(conn, rows)
+    # Tag gifts that matched only because a searched person is in a group on them.
+    via = {g: m for g, m in ctx.via.items() if g not in ctx.direct}
+    for g in results:
+        parties = g["from"] + g["to"]
+        if any(p["person_id"] in ctx.direct for p in parties):
+            g["via_groups"] = []  # matched the searched person directly
+        else:
+            g["via_groups"] = list(
+                dict.fromkeys(p["name"] for p in parties if p["person_id"] in via)
+            )
+    return {"parsed": summary, "total": count, "results": results}
 
 
 def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
@@ -237,7 +298,7 @@ def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
     froms: dict[int, list] = {i: [] for i in ids}
     tos: dict[int, list] = {i: [] for i in ids}
     for r in conn.execute(
-        f"""SELECT gf.gift_id, a.id AS alias_id, a.alias, p.id AS person_id, p.name
+        f"""SELECT gf.gift_id, a.id AS alias_id, a.alias, p.id AS person_id, p.name, p.kind
               FROM gift_from gf JOIN aliases a ON a.id = gf.alias_id
               JOIN people p ON p.id = a.person_id
              WHERE gf.gift_id IN ({marks}) ORDER BY gf.position, a.alias""",
@@ -249,15 +310,18 @@ def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
                 "alias": r["alias"],
                 "person_id": r["person_id"],
                 "name": r["name"],
+                "kind": r["kind"],
             }
         )
     for r in conn.execute(
-        f"""SELECT gt.gift_id, p.id AS person_id, p.name
+        f"""SELECT gt.gift_id, p.id AS person_id, p.name, p.kind
               FROM gift_to gt JOIN people p ON p.id = gt.person_id
              WHERE gt.gift_id IN ({marks}) ORDER BY gt.position, p.name""",
         ids,
     ):
-        tos[r["gift_id"]].append({"person_id": r["person_id"], "name": r["name"]})
+        tos[r["gift_id"]].append(
+            {"person_id": r["person_id"], "name": r["name"], "kind": r["kind"]}
+        )
     for g in gifts:
         g["from"] = froms[g["id"]]
         g["to"] = tos[g["id"]]

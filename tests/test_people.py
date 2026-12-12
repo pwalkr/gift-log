@@ -128,6 +128,7 @@ def test_rename_keeps_old_name_as_alias(conn):
         "alias": "Nana",
         "person_id": pid,
         "name": "Margaret",
+        "kind": "person",
     }
 
 

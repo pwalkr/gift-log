@@ -89,6 +89,7 @@
     <!-- ========================================================= SEARCH -->
     <section id="tab-search" class="tab" aria-label="Search" hidden>
       <div class="search-head">
+        <button type="button" id="search-back" class="link-btn back-btn" hidden></button>
         <input id="q" class="input big" type="search" placeholder="lego, nana 2025, from mom last year…"
                autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search">
         <div class="chips" id="quick-chips">
@@ -97,6 +98,7 @@
           <button type="button" class="chip" data-token="christmas">Christmas</button>
           <button type="button" class="chip" data-token="birthday">Birthday</button>
         </div>
+        <button type="button" class="chip" id="members-toggle" aria-pressed="false" hidden></button>
         <div id="search-summary" class="muted small"></div>
       </div>
       <div id="search-error" class="error" role="alert" hidden></div>
@@ -109,6 +111,7 @@
         <input id="people-filter" class="input grow" type="search" placeholder="Filter people"
                autocapitalize="none">
         <button type="button" id="btn-add-person" class="btn secondary">+ Person</button>
+        <button type="button" id="btn-add-group" class="btn secondary">+ Group</button>
       </div>
       <ul id="people-list" class="list"></ul>
       <div class="tools">
@@ -132,6 +135,7 @@
 
   <!-- Person detail / picker / outbox dialogs are built in JS -->
   <dialog id="dlg" class="sheet"></dialog>
+  <dialog id="ask" class="ask"></dialog>
 
   <script src="/app.js" defer></script>
 </body>

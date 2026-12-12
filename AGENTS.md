@@ -38,7 +38,7 @@ app/backup.py      online backup + prune + nightly scheduler; `python -m app.bac
 app/config.py      Settings from env vars
 static/            index.html, app.js, style.css, sw.js, manifest: plain JS PWA, no build
 scripts/           import_csv.py (one-time Google Sheet import), make_icons.py
-tests/             test_parser, test_people, test_api, test_import (+ conftest fixtures)
+tests/             test_parser, test_people, test_groups, test_api, test_import (+ conftest)
 ```
 
 ### Data model
@@ -50,6 +50,15 @@ tests/             test_parser, test_people, test_api, test_import (+ conftest f
   **person**. Queries roll up from an alias to its person through
   `aliases.person_id`. Keep both behaviours: the UI shows the alias as entered
   and the real name next to it.
+- **Groups** are rows in `people` with `kind = 'group'`. They have aliases and
+  are put on gifts like people. A gift from a group stores the group, never
+  its members. `group_members` (group → person) is optional, and groups can't
+  contain groups. Triggers in `002_groups.sql` enforce this, and
+  `people.set_kind()` clears memberships before converting.
+- Search group semantics live in `search._expand()`. A matched person also
+  matches their groups (results get `via_groups` tags). A matched group
+  matches its members only with `include_members`. Merges require both sides
+  to be the same kind.
 - `gifts_fts` is an external-content FTS5 table over `item` and `notes`,
   synced by triggers. Any new text column you want searchable needs a
   migration that changes the table and its triggers.
@@ -98,6 +107,10 @@ because the importer and the tests call them directly.
 - Never drop a user's entry. On failure, keep the form filled or queue the
   entry, and show a visible error or toast. Disable buttons while a request
   is in flight.
+- The service worker is registered only on real hosts. On `localhost`,
+  `127.0.0.1` and other dev addresses, `setupServiceWorker()` removes any old
+  worker and its caches instead, so dev reloads always get fresh files. To
+  test offline behaviour, use the HTTPS deployment.
 - When you change the files listed in `SHELL` in `sw.js`, or need clients to
   pick up new assets, bump `CACHE` there. Never cache `/api/` or `/photos/`.
 
@@ -106,7 +119,8 @@ because the importer and the tests call them directly.
 - Every behaviour change needs a test:
   - parser rules go in `tests/test_parser.py` (pure, pass a fixed `today`)
   - alias, rename and merge logic go in `tests/test_people.py` (service
-    layer, `conn` fixture)
+    layer, `conn` fixture); group rules and group search go in
+    `tests/test_groups.py`
   - routes go in `tests/test_api.py` (`client` fixture, a `TestClient` on a
     temp DB)
   - the importer goes in `tests/test_import.py`

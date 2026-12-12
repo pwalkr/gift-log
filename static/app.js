@@ -26,6 +26,10 @@ const uuid = () =>
         return (c === "x" ? r : (r & 3) | 8).toString(16);
       });
 
+/** Group marker shown before group names everywhere. */
+const isGroup = (p) => p && p.kind === "group";
+const icon = (p) => (isGroup(p) ? h("span", { class: "grp", title: "Group", "aria-label": "Group" }, "👥") : null);
+
 /* ================================================================ API */
 
 class ApiError extends Error {
@@ -130,9 +134,58 @@ const Dialog = {
     if (cb) cb();
   },
 };
-window.addEventListener("popstate", () => Dialog.close());
+window.addEventListener("popstate", () => {
+  // Back closes the small ask/confirm box first, then the sheet under it.
+  if ($("#ask").open) {
+    Ask.finish(null);
+    if ($("#dlg").open) history.pushState({ sheet: true }, "");
+  } else {
+    Dialog.close();
+  }
+});
 $("#dlg").addEventListener("cancel", (e) => { e.preventDefault(); Dialog.close(); });
 $("#dlg").addEventListener("click", (e) => { if (e.target.id === "dlg") Dialog.close(); });
+
+/* In-app replacement for the browser's native text/yes-no popups: those look
+   out of place in an installed app and some embedded browsers don't support
+   them. Uses its own <dialog> so it can sit on top of an open sheet. */
+const Ask = {
+  resolve: null,
+  finish(value) {
+    const d = $("#ask");
+    if (d.open) d.close();
+    const r = this.resolve;
+    this.resolve = null;
+    if (r) r(value);
+  },
+  open({ title = "", message = "", input = false, value = "", placeholder = "", ok = "OK", danger = false }) {
+    this.finish(null);  // only one at a time
+    return new Promise((resolve) => {
+      this.resolve = resolve;
+      const field = input
+        ? h("input", { class: "input", value, placeholder, autocapitalize: "words", enterkeyhint: "done" })
+        : null;
+      const submit = () => {
+        if (!input) return this.finish(true);
+        const v = field.value.trim();
+        if (v) this.finish(v); else field.focus();
+      };
+      const d = $("#ask");
+      d.replaceChildren(h("form", { class: "ask-inner", onsubmit: (e) => { e.preventDefault(); submit(); } },
+        title ? h("h2", {}, title) : null,
+        message ? h("p", {}, message) : null,
+        field,
+        h("div", { class: "row ask-actions" },
+          h("button", { type: "button", class: "btn secondary", onclick: () => this.finish(null) }, "Cancel"),
+          h("button", { type: "submit", class: `btn ${danger ? "danger" : "primary"}` }, ok))));
+      d.showModal();
+      if (field) field.focus();
+    });
+  },
+};
+const askConfirm = (message, opts = {}) => Ask.open({ message, ...opts }).then(Boolean);
+const askText = (title, opts = {}) => Ask.open({ title, input: true, ...opts });
+$("#ask").addEventListener("cancel", (e) => { e.preventDefault(); Ask.finish(null); });
 
 function sheet(title, ...body) {
   return h("div", { class: "sheet-inner" },
@@ -143,7 +196,7 @@ function sheet(title, ...body) {
 }
 
 /** Let the user choose an existing person. Resolves to {id, name} or null. */
-function pickPerson(title, { exclude = [] } = {}) {
+function pickPerson(title, { exclude = [], kind = null } = {}) {
   return new Promise(async (resolve) => {
     let done = false;
     const finish = (v) => { if (!done) { done = true; resolve(v); } };
@@ -154,12 +207,12 @@ function pickPerson(title, { exclude = [] } = {}) {
     const render = () => {
       const q = filter.value.trim().toLowerCase();
       list.replaceChildren(...people
-        .filter((p) => !exclude.includes(p.id))
+        .filter((p) => !exclude.includes(p.id) && (!kind || p.kind === kind))
         .filter((p) => !q || p.name.toLowerCase().includes(q) ||
           p.aliases.some((a) => a.alias.toLowerCase().includes(q)))
         .map((p) => h("li", {}, h("button", { type: "button", onclick: () => {
           finish(p); Dialog.close();
-        } }, h("span", {}, h("div", { class: "name" }, p.name),
+        } }, h("span", {}, h("div", { class: "name" }, icon(p), p.name),
           p.aliases.length ? h("div", { class: "aka" }, p.aliases.map((a) => a.alias).join(", ")) : null)))));
     };
     filter.addEventListener("input", render);
@@ -229,13 +282,13 @@ class PeoplePicker {
         const [main, sub] = this.label(p);
         return h("button", { type: "button", class: "chip selected", "aria-label": `Remove ${main}`,
           onclick: () => this.remove(p) },
-          main, sub ? h("span", { class: "sub" }, sub) : null, h("span", { class: "x" }, "×"));
+          icon(p), main, sub ? h("span", { class: "sub" }, sub) : null, h("span", { class: "x" }, "×"));
       }),
       this.input);
     const recent = this.recent.filter((r) => !this.selected.some((s) => this.key(s) === this.key(r)));
     this.recentRow.replaceChildren(...recent.slice(0, 6).map((p) => {
       const [main] = this.label(p);
-      return h("button", { type: "button", class: "chip recent", onclick: () => this.add(p) }, main);
+      return h("button", { type: "button", class: "chip recent", onclick: () => this.add(p) }, icon(p), main);
     }));
   }
 
@@ -288,8 +341,10 @@ class PeoplePicker {
     if (s.kind === "new") return [h("span", { class: "add" }, `+ Add “${s.q}”`), h("span", { class: "sub" }, " new person")];
     if (s.kind === "alias") return [h("span", { class: "add" }, `+ “${s.q}” is another name for…`)];
     const p = s.p;
-    if (this.side === "to") return [p.name, p.alias.toLowerCase() !== p.name.toLowerCase() ? h("span", { class: "sub" }, ` (${p.alias})`) : ""];
-    return [p.alias, p.alias.toLowerCase() !== p.name.toLowerCase() ? h("span", { class: "sub" }, ` → ${p.name}`) : ""];
+    const grp = isGroup(p) ? [icon(p)] : [];
+    const tail = isGroup(p) ? h("span", { class: "sub" }, " group") : "";
+    if (this.side === "to") return [...grp, p.name, p.alias.toLowerCase() !== p.name.toLowerCase() ? h("span", { class: "sub" }, ` (${p.alias})`) : "", tail];
+    return [...grp, p.alias, p.alias.toLowerCase() !== p.name.toLowerCase() ? h("span", { class: "sub" }, ` → ${p.name}`) : "", tail];
   }
 
   onKey(e) {
@@ -324,13 +379,13 @@ class PeoplePicker {
         const p = await api(`/api/people/${target.id}/aliases`, { method: "POST", body: { alias: s.q } });
         this.cache.clear();
         const a = p.aliases.find((x) => x.alias.toLowerCase() === s.q.toLowerCase());
-        return this.add({ alias_id: a.id, alias: a.alias, person_id: p.id, name: p.name });
+        return this.add({ alias_id: a.id, alias: a.alias, person_id: p.id, name: p.name, kind: p.kind });
       }
     } catch (e) {
       if (e.status === 409 && e.data && e.data.person) {
         const o = e.data.person;
         toast(`${e.message} — picked them`);
-        return this.add({ alias_id: o.alias_id, alias: o.alias, person_id: o.id, name: o.name });
+        return this.add({ alias_id: o.alias_id, alias: o.alias, person_id: o.id, name: o.name, kind: o.kind });
       }
       toast(e.message, { warn: true });
     }
@@ -354,7 +409,7 @@ class PeoplePicker {
 
 function fromPerson(p) {
   const a = p.aliases.find((x) => x.is_name) || p.aliases[0];
-  return { alias_id: a.id, alias: a.alias, person_id: p.id, name: p.name };
+  return { alias_id: a.id, alias: a.alias, person_id: p.id, name: p.name, kind: p.kind };
 }
 
 /* ================================================================ outbox */
@@ -415,8 +470,10 @@ const Outbox = {
           h("button", { type: "button", class: "btn secondary", onclick: () => {
             Dialog.close(); App.editDraft(e); this.remove(e.payload.client_id);
           } }, "Edit"),
-          h("button", { type: "button", class: "btn danger", onclick: () => {
-            if (confirm(`Discard “${e.payload.item}”? It has not been saved.`)) { this.remove(e.payload.client_id); render(); }
+          h("button", { type: "button", class: "btn danger", onclick: async () => {
+            if (await askConfirm(`Discard “${e.payload.item}”? It has not been saved anywhere.`, { ok: "Discard", danger: true })) {
+              this.remove(e.payload.client_id); render();
+            }
           } }, "Discard")))))));
     render();
     Dialog.open(sheet("Not uploaded yet",
@@ -457,6 +514,29 @@ function uploadPhoto(giftId, blob) {
   return api(`/api/gifts/${giftId}/photo`, { method: "POST", body: fd, timeout: 60000 });
 }
 
+/* ================================================================ service worker */
+
+/** Offline caching is for the installed app on its real (HTTPS) host only.
+ *  On a dev host it just serves stale files, and in some embedded browsers the
+ *  worker can't reach the server at all, so there we remove any old one. */
+function setupServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  const dev = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(location.hostname) ||
+    location.hostname.endsWith(".localhost");
+  if (!dev) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    return;
+  }
+  navigator.serviceWorker.getRegistrations()
+    .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+    .catch(() => {});
+  if (window.caches) {
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("giftlog-")).map((k) => caches.delete(k))))
+      .catch(() => {});
+  }
+}
+
 /* ================================================================ app */
 
 const App = {
@@ -475,11 +555,19 @@ const App = {
     this.bindForm();
     Search.init();
     People.init();
-    $$("#tabbar button").forEach((b) => b.addEventListener("click", () => this.tab(b.dataset.tab)));
+    // Tapping the tab bar is a fresh start, so drop any "Back to <person>" link.
+    // (Editing a gift from the results and returning keeps it.)
+    $$("#tabbar button").forEach((b) => b.addEventListener("click", () => {
+      Search.setBack(null);
+      this.tab(b.dataset.tab);
+    }));
 
-    // Hide the tab bar while the keyboard is up so Save sits right above it.
+    // On touch devices, hide the tab bar while the on-screen keyboard is up so
+    // Save sits right above it. With a mouse/keyboard there's nothing to make
+    // room for, so the bar always stays.
+    const touch = matchMedia("(pointer: coarse)").matches;
     document.addEventListener("focusin", (e) => {
-      if (e.target.matches("input:not([type=file]), textarea")) document.body.classList.add("typing");
+      if (touch && e.target.matches("input:not([type=file]), textarea")) document.body.classList.add("typing");
     });
     document.addEventListener("focusout", () => setTimeout(() => {
       if (!document.activeElement || !document.activeElement.matches("input, textarea")) {
@@ -505,17 +593,19 @@ const App = {
     this.from.loadRecent();
     this.to.loadRecent();
     Outbox.flush();
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+    setupServiceWorker();
   },
 
-  tab(name) {
+  /** Switch tabs. `focus: false` skips focusing the text field, e.g. when
+   *  arriving with a prefilled search, so a phone keyboard doesn't cover results. */
+  tab(name, { focus = true } = {}) {
     if (!["add", "search", "people"].includes(name)) name = "add";
     for (const t of ["add", "search", "people"]) $(`#tab-${t}`).hidden = t !== name;
     $$("#tabbar button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.tab === name));
     $$("#tabbar button").forEach((b) => { if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); });
     $("#main").scrollTop = 0;
-    if (name === "add" && !this.editing) $("#item").focus();
-    if (name === "search") { Search.run(); $("#q").focus(); }
+    if (name === "add" && !this.editing && focus) $("#item").focus();
+    if (name === "search") { Search.run(); if (focus) $("#q").focus(); }
     if (name === "people") People.load();
   },
 
@@ -720,7 +810,7 @@ const App = {
     this.resetForm(true);
     this.setFormState({
       year: g.year, event: g.event, event_note: g.event_note, item: g.item, notes: g.notes,
-      from: g.from, to: g.to.map((t) => ({ person_id: t.person_id, name: t.name, alias: t.name })),
+      from: g.from, to: g.to.map((t) => ({ person_id: t.person_id, name: t.name, alias: t.name, kind: t.kind })),
     });
     this.showPhoto(g.photo_url);
     if (g.photo_url) $("#more").open = true;
@@ -742,7 +832,7 @@ const App = {
     this.resetForm(true);
     if (this.draft) this.setFormState(this.draft);
     this.draft = null;
-    if (toSearch) this.tab("search");
+    if (toSearch) this.tab("search", { focus: false });
   },
 
   /** Load an un-uploaded outbox entry back into the form. */
@@ -771,7 +861,7 @@ const App = {
 
   async deleteEditing() {
     const g = this.editing;
-    if (!g || !confirm(`Delete “${g.item}”? This can’t be undone.`)) return;
+    if (!g || !(await askConfirm(`Delete “${g.item}”? This can’t be undone.`, { ok: "Delete", danger: true }))) return;
     this.setSaving(true);
     try {
       await api(`/api/gifts/${g.id}`, { method: "DELETE" });
@@ -792,8 +882,30 @@ const Search = {
   ctrl: null,
   stale: true,
   lastQ: null,
+  includeMembers: false,
+  back: null,  // {id, name} of the person sheet this search was opened from
+
+  /** Show a search for a person's gifts, with a button back to their sheet. */
+  showFor(person, q) {
+    Dialog.close();
+    $("#q").value = q;
+    App.tab("search", { focus: false });
+    this.setBack(person);
+  },
+  setBack(person) {
+    this.back = person ? { id: person.id, name: person.name } : null;
+    const b = $("#search-back");
+    b.hidden = !this.back;
+    if (this.back) b.textContent = `‹ Back to ${this.back.name}`;
+  },
   init() {
     const run = debounce(() => this.run(), 200);
+    $("#search-back").addEventListener("click", () => {
+      const back = this.back;
+      if (!back) return;
+      App.tab("people", { focus: false });
+      People.open(back.id);
+    });
     $("#q").addEventListener("input", run);
     $("#q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#q").blur(); this.run(); } });
     $$("#quick-chips .chip").forEach((c) => c.addEventListener("click", () => {
@@ -807,6 +919,10 @@ const Search = {
       }
       this.run();
     }));
+    $("#members-toggle").addEventListener("click", () => {
+      this.includeMembers = !this.includeMembers;
+      this.run();
+    });
   },
   query() {
     const tokens = $$("#quick-chips .chip[aria-pressed=true]").map((c) => c.dataset.token);
@@ -814,12 +930,14 @@ const Search = {
   },
   async run() {
     const q = this.query();
-    if (q === this.lastQ && !this.stale) return;
+    const key = `${q}|${this.includeMembers}`;
+    if (key === this.lastQ && !this.stale) return;
     if (this.ctrl) this.ctrl.abort();
     const ctrl = (this.ctrl = new AbortController());
     try {
-      const res = await api(`/api/gifts?q=${encodeURIComponent(q)}&limit=100`, { signal: ctrl.signal });
-      this.lastQ = q;
+      const res = await api(`/api/gifts?q=${encodeURIComponent(q)}&limit=100&include_members=${this.includeMembers}`,
+        { signal: ctrl.signal });
+      this.lastQ = key;
       this.stale = false;
       $("#search-error").hidden = true;
       this.render(res, q);
@@ -843,6 +961,12 @@ const Search = {
   },
   render(res, q) {
     $("#search-summary").textContent = this.summary(res, q);
+    const groups = res.parsed.groups || [];
+    const tog = $("#members-toggle");
+    tog.hidden = groups.length === 0;
+    tog.setAttribute("aria-pressed", String(this.includeMembers));
+    tog.replaceChildren(h("span", { class: "grp" }, "👥"), " Include members’ own gifts");
+    tog.title = `Also show gifts from/to members of ${groups.join(", ")}`;
     const ul = $("#results");
     if (!res.results.length) {
       ul.replaceChildren(h("li", { class: "empty" }, q ? "Nothing found. Try fewer words." : "No gifts yet — add one!"));
@@ -854,6 +978,7 @@ const Search = {
 
 function card(g) {
   const from = g.from.map((f) => [
+    icon(f),
     f.alias,
     f.alias.toLowerCase() !== f.name.toLowerCase() ? h("span", { class: "real" }, ` (${f.name})`) : "",
   ]);
@@ -865,7 +990,10 @@ function card(g) {
     h("div", { class: "body" },
       h("div", { class: "top" }, h("span", { class: "item" }, g.item), h("span", { class: "when" }, when)),
       g.from.length ? h("div", { class: "who" }, "from ", ...fromNodes) : null,
-      g.to.length ? h("div", { class: "who" }, "to ", g.to.map((t) => t.name).join(", ")) : null,
+      g.to.length ? h("div", { class: "who" }, "to ", ...g.to.flatMap((t, i) => [i ? ", " : "", icon(t), t.name])) : null,
+      g.via_groups && g.via_groups.length
+        ? h("div", { class: "via" }, ...g.via_groups.map((n) => h("span", { class: "tag" }, `with ${n}`)))
+        : null,
       g.notes ? h("div", { class: "notes" }, g.notes) : null),
     g.photo_url ? h("img", { src: g.photo_url, alt: "", loading: "lazy" }) : null);
 }
@@ -876,7 +1004,8 @@ const People = {
   list: [],
   init() {
     $("#people-filter").addEventListener("input", () => this.render());
-    $("#btn-add-person").onclick = () => this.addPerson();
+    $("#btn-add-person").onclick = () => this.addPerson("person");
+    $("#btn-add-group").onclick = () => this.addPerson("group");
     $("#btn-backup").onclick = async (e) => {
       e.target.disabled = true;
       try { const r = await api("/api/backup", { method: "POST", timeout: 60000 }); toast(`Backup saved: ${r.backup}`); }
@@ -892,54 +1021,101 @@ const People = {
     const q = $("#people-filter").value.trim().toLowerCase();
     const rows = this.list.filter((p) => !q || p.name.toLowerCase().includes(q) ||
       p.aliases.some((a) => a.alias.toLowerCase().includes(q)));
-    $("#people-list").replaceChildren(...(rows.length ? rows.map((p) => h("li", {},
-      h("button", { type: "button", onclick: () => this.open(p.id) },
-        h("span", {}, h("div", { class: "name" }, p.name),
-          p.aliases.length ? h("div", { class: "aka" }, "aka " + p.aliases.map((a) => a.alias).join(", ")) : null),
-        h("span", { class: "count" }, `${p.gifts_from} from · ${p.gifts_to} to`))))
-      : [h("li", { class: "empty" }, this.list.length ? "No match" : "No people yet")]));
+    $("#people-list").replaceChildren(...(rows.length ? rows.map((p) => {
+      const sub = [];
+      if (p.aliases.length) sub.push("aka " + p.aliases.map((a) => a.alias).join(", "));
+      if (isGroup(p)) sub.push(p.members.length ? p.members.map((m) => m.name).join(", ") : "no members");
+      return h("li", {},
+        h("button", { type: "button", onclick: () => this.open(p.id) },
+          h("span", {}, h("div", { class: "name" }, icon(p), p.name),
+            sub.length ? h("div", { class: "aka" }, sub.join(" · ")) : null),
+          h("span", { class: "count" }, `${p.gifts_from} from · ${p.gifts_to} to`)));
+    }) : [h("li", { class: "empty" }, this.list.length ? "No match" : "No people yet")]));
   },
-  async addPerson() {
-    const name = prompt("Name of the new person");
-    if (!name || !name.trim()) return;
-    try { const p = await api("/api/people", { method: "POST", body: { name } }); await this.load(); this.open(p.id); }
-    catch (e) { toast(e.message, { warn: true }); }
+  async addPerson(kind) {
+    const name = await askText(kind === "group" ? "New group" : "New person", {
+      placeholder: kind === "group" ? "e.g. The Smiths" : "Name", ok: "Create" });
+    if (!name) return;
+    try {
+      const p = await api("/api/people", { method: "POST", body: { name, kind } });
+      await this.load();
+      this.open(p.id);
+    } catch (e) { toast(e.message, { warn: true }); }
   },
   async open(id) {
     let p;
     try { p = await api(`/api/people/${id}`); }
     catch (e) { return toast(e.message, { warn: true }); }
+    const group = isGroup(p);
+    const noun = group ? "group" : "person";
     const err = h("div", { class: "error", hidden: true });
     const fail = (e) => { err.textContent = e.message; err.hidden = false; };
-    const refresh = async () => { await this.load(); App.from.cache.clear(); App.to.cache.clear(); this.open(id); };
+    const refresh = async () => {
+      await this.load(); App.from.cache.clear(); App.to.cache.clear(); Search.stale = true; this.open(id);
+    };
+    const call = async (path, opts, after) => {
+      try { await api(path, opts); await refresh(); if (after) toast(after); } catch (e) { fail(e); }
+    };
 
     const name = h("input", { class: "input grow", value: p.name, autocapitalize: "words" });
     const notes = h("textarea", { class: "input", rows: 2, placeholder: "Notes" }, p.notes);
-    const aliasIn = h("input", { class: "input grow", placeholder: "e.g. Nana", autocapitalize: "words" });
+    const aliasIn = h("input", { class: "input grow", placeholder: group ? "e.g. The Smith family" : "e.g. Nana",
+      autocapitalize: "words" });
 
-    const body = sheet(p.name,
+    // Group: editable member list. Person: the groups they're in.
+    const membership = group
+      ? h("section", {},
+          h("h3", {}, `Members · ${p.members.length}`),
+          h("div", { class: "chips" }, ...p.members.map((m) =>
+            h("button", { type: "button", class: "chip selected", "aria-label": `Remove ${m.name}`, onclick: async () => {
+              if (await askConfirm(`Remove ${m.name} from ${p.name}? Their gifts aren’t affected.`, { ok: "Remove" })) {
+                call(`/api/people/${id}/members/${m.id}`, { method: "DELETE" });
+              }
+            } }, m.name, h("span", { class: "x" }, "×")))),
+          h("button", { type: "button", class: "btn secondary", onclick: async () => {
+            const m = await pickPerson(`Add to ${p.name}…`, { kind: "person", exclude: p.members.map((x) => x.id) });
+            if (!m) return this.open(id);
+            call(`/api/people/${id}/members`, { method: "POST", body: { person_id: m.id } });
+          } }, "+ Add member"),
+          h("p", { class: "muted small" }, "Members are optional. Gifts to or from the group stay with the group; searching a member also shows them."))
+      : h("section", {},
+          h("h3", {}, "Groups"),
+          p.groups.length
+            ? h("div", { class: "chips" }, ...p.groups.map((g) =>
+                h("button", { type: "button", class: "chip", onclick: () => this.open(g.id) },
+                  h("span", { class: "grp" }, "👥"), g.name)))
+            : h("p", { class: "muted small" }, "Not in any group."),
+          h("button", { type: "button", class: "btn secondary", onclick: async () => {
+            const g = await pickPerson(`Add ${p.name} to a group…`, { kind: "group", exclude: p.groups.map((x) => x.id) });
+            if (!g) return this.open(id);
+            call(`/api/people/${g.id}/members`, { method: "POST", body: { person_id: id } });
+          } }, "+ Add to a group"));
+
+    const convertWarning = group
+      ? (p.members.length ? ` Its ${p.members.length} member link(s) will be removed.` : "")
+      : (p.groups.length ? ` They’ll be removed from ${p.groups.map((g) => g.name).join(", ")}.` : "");
+
+    const body = sheet(h("span", {}, icon(p), p.name),
       err,
       h("section", {},
         h("h3", {}, "Name"),
         h("div", { class: "row" }, name,
-          h("button", { type: "button", class: "btn secondary", onclick: async () => {
-            try { await api(`/api/people/${id}`, { method: "PATCH", body: { name: name.value } }); await refresh(); }
-            catch (e) { fail(e); }
-          } }, "Rename")),
+          h("button", { type: "button", class: "btn secondary", onclick: () =>
+            call(`/api/people/${id}`, { method: "PATCH", body: { name: name.value } }) }, "Rename")),
         h("p", { class: "muted small" }, "The old name is kept as an alias.")),
       h("section", {},
         h("h3", {}, "Also known as"),
         h("div", { class: "chips" }, ...p.aliases.filter((a) => !a.is_name).map((a) =>
           h("button", { type: "button", class: "chip selected", onclick: async () => {
-            if (!confirm(`Remove alias “${a.alias}”?${a.uses ? ` Its ${a.uses} gift(s) will show as from ${p.name}.` : ""}`)) return;
-            try { await api(`/api/aliases/${a.id}`, { method: "DELETE" }); await refresh(); } catch (e) { fail(e); }
+            if (!(await askConfirm(`Remove alias “${a.alias}”?${a.uses ? ` Its ${a.uses} gift(s) will show as from ${p.name}.` : ""}`, { ok: "Remove" }))) return;
+            call(`/api/aliases/${a.id}`, { method: "DELETE" });
           } }, a.alias, a.uses ? h("span", { class: "sub" }, String(a.uses)) : null, h("span", { class: "x" }, "×")))),
-        h("form", { class: "row", onsubmit: async (e) => {
+        h("form", { class: "row", onsubmit: (e) => {
           e.preventDefault();
           if (!aliasIn.value.trim()) return;
-          try { await api(`/api/people/${id}/aliases`, { method: "POST", body: { alias: aliasIn.value } }); await refresh(); }
-          catch (e2) { fail(e2); }
+          call(`/api/people/${id}/aliases`, { method: "POST", body: { alias: aliasIn.value } });
         } }, aliasIn, h("button", { class: "btn secondary" }, "Add alias"))),
+      membership,
       h("section", {},
         h("h3", {}, "Notes"), notes,
         h("button", { type: "button", class: "btn secondary", style: "margin-top:8px", onclick: async () => {
@@ -950,26 +1126,33 @@ const People = {
         h("h3", {}, `Gifts · ${p.gifts_from} from · ${p.gifts_to} to`),
         h("div", { class: "row" },
           h("button", { type: "button", class: "btn secondary", onclick: () => {
-            Dialog.close(); $("#q").value = `from ${p.name}`; App.tab("search");
+            Search.showFor(p, `from ${p.name}`);
           } }, "Gifts from"),
           h("button", { type: "button", class: "btn secondary", onclick: () => {
-            Dialog.close(); $("#q").value = `to ${p.name}`; App.tab("search");
+            Search.showFor(p, `to ${p.name}`);
           } }, "Gifts to"))),
       h("section", {},
         h("h3", {}, "Merge"),
-        h("p", { class: "muted small" }, `Same person entered twice? Merge them into ${p.name}: their names become aliases and all their gifts move here.`),
+        h("p", { class: "muted small" }, `Same ${noun} entered twice? Merge them into ${p.name}: their names become aliases and all their gifts move here.`),
         h("button", { type: "button", class: "btn secondary", onclick: async () => {
-          const src = await pickPerson(`Merge into ${p.name}…`, { exclude: [id] });
+          const src = await pickPerson(`Merge into ${p.name}…`, { exclude: [id], kind: p.kind });
           if (!src) return this.open(id);
-          if (!confirm(`Merge “${src.name}” into “${p.name}”? ${src.name} will be removed and all their gifts and aliases moved to ${p.name}.`)) return this.open(id);
-          try { await api(`/api/people/${id}/merge`, { method: "POST", body: { source_id: src.id } }); Search.stale = true; await refresh(); toast(`Merged ${src.name} into ${p.name}`); }
+          if (!(await askConfirm(`Merge “${src.name}” into “${p.name}”? ${src.name} will be removed and all their gifts and aliases moved to ${p.name}.`, { ok: "Merge" }))) return this.open(id);
+          try { await api(`/api/people/${id}/merge`, { method: "POST", body: { source_id: src.id } }); await refresh(); toast(`Merged ${src.name} into ${p.name}`); }
           catch (e) { await this.open(id); toast(e.message, { warn: true }); }
-        } }, "Merge another person into this one…")),
+        } }, `Merge another ${noun} into this one…`)),
+      h("section", {},
+        h("h3", {}, "Person or group"),
+        h("button", { type: "button", class: "btn secondary", onclick: async () => {
+          const to = group ? "person" : "group";
+          if (!(await askConfirm(`Convert ${p.name} to a ${to}?${convertWarning} Gifts stay as they are.`, { ok: "Convert" }))) return;
+          call(`/api/people/${id}`, { method: "PATCH", body: { kind: to } }, `${p.name} is now a ${to}`);
+        } }, group ? "Convert to a person" : "Convert to a group")),
       !p.gifts_from && !p.gifts_to ? h("section", {},
         h("button", { type: "button", class: "btn danger", onclick: async () => {
-          if (!confirm(`Delete ${p.name}?`)) return;
+          if (!(await askConfirm(`Delete ${p.name}?`, { ok: "Delete", danger: true }))) return;
           try { await api(`/api/people/${id}`, { method: "DELETE" }); Dialog.close(); this.load(); } catch (e) { fail(e); }
-        } }, "Delete person")) : null);
+        } }, `Delete ${noun}`)) : null);
     Dialog.open(body);
   },
 };

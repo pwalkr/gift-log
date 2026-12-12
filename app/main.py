@@ -67,11 +67,21 @@ class GiftIn(BaseModel):
 class PersonIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     notes: str = ""
+    kind: Literal["person", "group"] = "person"
+    # Only for groups: initial members (people, not groups).
+    member_ids: list[int] = []
 
 
 class PersonPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=200)
     notes: str | None = None
+    # Convert person <-> group. Becoming a group removes the person from their
+    # groups; becoming a person clears the member list. Gifts are unchanged.
+    kind: Literal["person", "group"] | None = None
+
+
+class MemberIn(BaseModel):
+    person_id: int
 
 
 class AliasIn(BaseModel):
@@ -186,7 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/people", status_code=201)
     def create_person(body: PersonIn, conn=Depends(get_conn)):
         with db.transaction(conn):
-            pid = people_mod.create_person(conn, body.name, body.notes)
+            pid = people_mod.create_person(conn, body.name, body.notes, body.kind, body.member_ids)
         return people_mod.get_person(conn, pid)
 
     @app.get("/api/people/{person_id}")
@@ -196,8 +206,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.patch("/api/people/{person_id}")
     def patch_person(person_id: int, body: PersonPatch, conn=Depends(get_conn)):
         with db.transaction(conn):
-            people_mod.update_person(conn, person_id, body.name, body.notes)
+            people_mod.update_person(conn, person_id, body.name, body.notes, body.kind)
         return people_mod.get_person(conn, person_id)
+
+    @app.post("/api/people/{group_id}/members", status_code=201)
+    def add_member(group_id: int, body: MemberIn, conn=Depends(get_conn)):
+        with db.transaction(conn):
+            people_mod.add_member(conn, group_id, body.person_id)
+        return people_mod.get_person(conn, group_id)
+
+    @app.delete("/api/people/{group_id}/members/{person_id}")
+    def remove_member(group_id: int, person_id: int, conn=Depends(get_conn)):
+        with db.transaction(conn):
+            people_mod.remove_member(conn, group_id, person_id)
+        return people_mod.get_person(conn, group_id)
 
     @app.delete("/api/people/{person_id}", status_code=204)
     def delete_person(person_id: int, conn=Depends(get_conn)):
@@ -225,8 +247,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---------------------------------------------------------- gifts
 
     @app.get("/api/gifts")
-    def search(q: str = "", limit: int = Query(100, ge=1, le=1000), conn=Depends(get_conn)):
-        return search_mod.search(conn, q, limit)
+    def search(
+        q: str = "",
+        limit: int = Query(100, ge=1, le=1000),
+        include_members: bool = False,
+        conn=Depends(get_conn),
+    ):
+        """Search gifts. A person also matches their groups' gifts (see `via_groups`);
+        a group matches its members' own gifts only with include_members=true."""
+        return search_mod.search(conn, q, limit, include_members=include_members)
 
     @app.get("/api/gifts/{gift_id}")
     def get_gift(gift_id: int, conn=Depends(get_conn)):

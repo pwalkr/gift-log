@@ -39,7 +39,7 @@ def mk_gift(client, item, from_ids=(), to_ids=(), year=2025, event="Christmas", 
 
 def test_health_and_migrations(client, settings):
     r = client.get("/api/health")
-    assert r.json() == {"ok": True, "schema_version": 1}
+    assert r.json() == {"ok": True, "schema_version": 2}
     c = sqlite3.connect(settings.db_path)
     assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     c.close()
@@ -51,7 +51,7 @@ def test_migrations_idempotent(settings):
     create_app(settings)
     create_app(settings)
     c = sqlite3.connect(settings.db_path)
-    assert c.execute("SELECT count(*) FROM schema_version").fetchone()[0] == 1
+    assert c.execute("SELECT count(*) FROM schema_version").fetchone()[0] == 2
 
 
 def test_entered_by_from_authentik_header(client):
@@ -84,9 +84,10 @@ def test_create_gift_full_shape(client):
             "alias": "Nana",
             "person_id": nana["id"],
             "name": "Margaret",
+            "kind": "person",
         }
     ]
-    assert g["to"] == [{"person_id": emma["id"], "name": "Emma"}]
+    assert g["to"] == [{"person_id": emma["id"], "name": "Emma", "kind": "person"}]
     assert g["entered_at"] and g["updated_at"]
     assert client.get(f"/api/gifts/{g['id']}").json()["item"] == "Lego castle"
 

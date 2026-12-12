@@ -5,7 +5,7 @@ It's built for a phone: big buttons, little typing, quick search.
 
 - **Add**: year and event are filled in for you; type the item, tap who it's from and who it's to, save. *Save & add another* keeps Year, Event and To filled, so a pile of presents for one kid goes quickly. Each save shows an **Undo** toast.
 - **Search**: one box with live results: `lego`, `dino`, `nana`, `nana 2025`, `from mom last year`, `christmas 2024`, `to emma bday`. Tap a card to edit or delete it.
-- **People**: rename people, add or remove aliases ("Nana" = "Grandma Smith"), and merge duplicates.
+- **People**: rename people, add or remove aliases ("Nana" = "Grandma Smith"), merge duplicates, and set up groups ("The Smiths").
 - **Data safety**: nightly SQLite backups (the last 30 are kept), CSV export, and an on-phone outbox so a flaky network never loses an entry.
 
 Stack: FastAPI + SQLite (WAL, FTS5) in one container, with a plain-JS PWA frontend and no build step.
@@ -103,14 +103,30 @@ Gifts remember the exact name you used ("from Nana"). Searches and counts roll
 up to the person behind it, so Nana, Grandma and Margaret all count as one
 person.
 
+**Groups.** Some gifts come from (or go to) several people together, such
+as "The Smiths" or "Nana & Grandpa". Create a group on the **People** screen
+(**+ Group**) and optionally list its members. Groups show up in the From and
+To typeahead with a 👥 icon. A gift from a group is stored against the group
+itself, not split between its members.
+
+- Searching a person also finds their groups' gifts. Those cards are tagged
+  **with The Smiths**.
+- Searching a group shows the group's own gifts. Tap **👥 Include members'
+  own gifts** to add gifts the members gave or got individually.
+- On the People screen you can add or remove members, add a person to a
+  group, and convert a person to a group or back. Converting keeps all gifts.
+  A group can't contain another group, so a person who becomes a group leaves
+  their groups, and a group that becomes a person loses its member list.
+
 **Search syntax**
 
 | You type | Means |
 |---|---|
 | `lego`, `dino` | item or notes start with the word (`saur` also finds dinosaur) |
-| `nana` | gifts from **or** to anyone with a matching name or alias |
-| `from nana`, `by nana` | only gifts *from* that person (any of their aliases) |
-| `to emma`, `for emma` | only gifts *to* that person |
+| `nana` | gifts from **or** to anyone with a matching name or alias, including their groups' gifts |
+| `from nana`, `by nana` | only gifts *from* that person (any of their aliases) or a group they're in |
+| `to emma`, `for emma` | only gifts *to* that person or a group they're in |
+| `from the smiths` | the group's own gifts; members' individual gifts only with the toggle |
 | `2024`, `this year`, `last year` | year filter |
 | `christmas`/`xmas`, `birthday`/`bday`, `other` | event filter |
 | `last christmas` | Christmas, last year |
@@ -197,15 +213,16 @@ MCP server. Interactive docs are at `/docs`.
 
 | Method & path | What |
 |---|---|
-| `GET /api/gifts?q=…&limit=…` | search (same syntax as the app); returns `{parsed, total, results}` |
+| `GET /api/gifts?q=…&limit=…&include_members=…` | search (same syntax as the app); returns `{parsed, total, results}`. Each result has `via_groups`; `parsed.groups` lists matched groups |
 | `POST /api/gifts` | create; see below |
 | `GET/PUT/DELETE /api/gifts/{id}` | read / replace / delete |
 | `POST/DELETE /api/gifts/{id}/photo` | upload (multipart `file`) or remove a photo |
-| `GET /api/people`, `POST /api/people` | list / create people |
-| `GET/PATCH/DELETE /api/people/{id}` | read / rename or edit notes / delete (only if the person has no gifts) |
+| `GET /api/people`, `POST /api/people` `{name, kind?, member_ids?}` | list / create people or groups (`kind`: `person` or `group`) |
+| `GET/PATCH/DELETE /api/people/{id}` | read / rename, edit notes or convert `kind` / delete (only if they have no gifts) |
+| `POST /api/people/{group_id}/members` `{person_id}`, `DELETE /api/people/{group_id}/members/{person_id}` | add / remove a group member |
 | `POST /api/people/{id}/aliases` `{alias}` | add alias |
 | `DELETE /api/aliases/{id}` | remove alias (its gifts move to the person's own name) |
-| `POST /api/people/{id}/merge` `{source_id}` | merge `source_id` into `id` |
+| `POST /api/people/{id}/merge` `{source_id}` | merge `source_id` into `id` (both must be people, or both groups) |
 | `GET /api/people/suggest?q=` / `GET /api/people/recent?side=from\|to` | typeahead / recent |
 | `GET /api/export.csv`, `POST /api/backup`, `GET /api/health` | data safety |
 
