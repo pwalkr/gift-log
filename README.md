@@ -1,1 +1,254 @@
 # Gift Log
+
+A small self-hosted app for keeping track of who gave what to whom, and when.
+It's built for a phone: big buttons, little typing, quick search.
+
+- **Add**: year and event are filled in for you; type the item, tap who it's from and who it's to, save. *Save & add another* keeps Year, Event and To filled, so a pile of presents for one kid goes quickly. Each save shows an **Undo** toast.
+- **Search**: one box with live results: `lego`, `dino`, `nana`, `nana 2025`, `from mom last year`, `christmas 2024`, `to emma bday`. Tap a card to edit or delete it.
+- **People**: rename people, add or remove aliases ("Nana" = "Grandma Smith"), and merge duplicates.
+- **Data safety**: nightly SQLite backups (the last 30 are kept), CSV export, and an on-phone outbox so a flaky network never loses an entry.
+
+Stack: FastAPI + SQLite (WAL, FTS5) in one container, with a plain-JS PWA frontend and no build step.
+
+---
+
+## Quick start (Docker)
+
+```bash
+mkdir -p data    # the container runs as uid 1000; make sure it can write here
+docker compose up -d --build
+```
+
+(If your own uid isn't 1000, run `sudo chown 1000:1000 data`.)
+
+The app listens on `127.0.0.1:8000`. Point your reverse proxy at it (see
+[Authentik](#authentik--reverse-proxy) below). Data is stored in `./data`:
+
+```
+data/
+  gifts.db            SQLite database (plus -wal/-shm files while running)
+  photos/             resized gift photos
+  backups/            nightly copies: gifts-YYYYmmdd-HHMMSS.sqlite3
+```
+
+Run it as **one** process (the default). SQLite and the built-in backup
+scheduler expect a single worker.
+
+## Configuration
+
+| Env var        | Default                    | Meaning |
+|----------------|----------------------------|---------|
+| `DB_PATH`      | `./data/gifts.db` (`/data/gifts.db` in Docker) | SQLite file. Put it on a mounted volume. |
+| `PHOTO_DIR`    | `<DB dir>/photos`          | Where resized photos are stored. |
+| `BACKUP_DIR`   | `<DB dir>/backups`         | Where nightly backups go. |
+| `BACKUP_KEEP`  | `30`                       | How many backups to keep. |
+| `BACKUP_TIME`  | `03:30`                    | Local time (`HH:MM`) for the nightly backup, or `off`. |
+| `TZ`           | `UTC`                      | Container time zone, used for `BACKUP_TIME`. |
+| `USER_HEADER`  | `X-authentik-username`     | Request header holding the signed-in user. Stored as `entered_by`. |
+| `MAX_PHOTO_PX` | `1600`                     | Longest side of stored photos. |
+
+Schema migrations (`app/migrations/NNN_name.sql`) run automatically at
+startup. Each one is applied once and recorded in the `schema_version` table.
+
+## Authentik / reverse proxy
+
+The app has no login of its own. Put it behind an Authentik **Proxy Provider**
+(forward-auth or the embedded outpost). Authentik adds `X-authentik-username`
+to each request, and the app saves that value as `entered_by` on new gifts.
+
+1. Create a Proxy Provider and an Application for `https://gifts.example.com`.
+   Bind it to the users or group who should have access.
+2. Optional but recommended: under **Unauthenticated Paths**, add
+   ```
+   ^/manifest\.webmanifest$
+   ^/icons/.*
+   ```
+   Android fetches these when installing the app, sometimes without your
+   session cookie. They hold no personal data. (The page already requests the
+   manifest with credentials. This is a belt-and-braces fallback.)
+3. Never expose port 8000 directly. Anyone who can reach the container can
+   send any `X-authentik-username`. The compose file binds to `127.0.0.1`
+   only. Alternatively, drop `ports:` and attach the container to your proxy's
+   Docker network.
+
+If your Authentik session expires while the app is open, saves go to the
+on-phone outbox (see below) and the app tells you to reload to sign in again.
+
+## Add to Home screen (Android, Chrome)
+
+1. Open `https://gifts.example.com` in Chrome and sign in.
+2. Tap **⋮** → **Add to Home screen** → **Install** (on some versions it's
+   called **Install app**).
+3. Open **Gift Log** from the home screen. It runs full-screen like a normal
+   app. Long-press the icon for the **Add a gift** and **Search gifts**
+   shortcuts.
+
+The app needs HTTPS, which your proxy provides, to be installable.
+
+## Using it
+
+**Event and year defaults.** In December and January, Event defaults to
+Christmas. Otherwise it defaults to the event you used last. Year defaults to
+this year, except that Christmas gifts entered in January default to *last*
+year's Christmas. You can change either with one tap.
+
+**From / To.** Start typing and tap a match. Names and aliases are matched
+anywhere in the name, ignoring case. Recently used people show up as dashed
+chips. If nobody matches, you can tap:
+- **+ Add "Aunt Bee"** to create a new person, or
+- **+ "Aunt Bee" is another name for…** to choose an existing person and add
+  the name as their alias.
+
+Gifts remember the exact name you used ("from Nana"). Searches and counts roll
+up to the person behind it, so Nana, Grandma and Margaret all count as one
+person.
+
+**Search syntax**
+
+| You type | Means |
+|---|---|
+| `lego`, `dino` | item or notes start with the word (`saur` also finds dinosaur) |
+| `nana` | gifts from **or** to anyone with a matching name or alias |
+| `from nana`, `by nana` | only gifts *from* that person (any of their aliases) |
+| `to emma`, `for emma` | only gifts *to* that person |
+| `2024`, `this year`, `last year` | year filter |
+| `christmas`/`xmas`, `birthday`/`bday`, `other` | event filter |
+| `last christmas` | Christmas, last year |
+| `easter` | matches the event note on "Other" gifts |
+
+Words combine with AND: `from mom lego 2024`. The chips under the search box
+add *This year*, *Last year*, *Christmas* and *Birthday* filters.
+
+**Slow or no network.** The Save button is disabled while a save is running,
+so it can't fire twice. Every new gift carries a random `client_id`, and the
+server ignores a repeat. If the server can't be reached, the gift (and its
+photo) is kept in the phone's storage, a **"⟳ 1 waiting to upload"** badge
+appears, and it uploads automatically when the connection returns. Tap the
+badge to retry, edit or discard. Validation errors keep the form filled in and
+show what's wrong.
+
+## Backups and restore
+
+A backup is written at startup if the newest one is more than 24 hours old,
+and then every night at `BACKUP_TIME`. Backups use SQLite's online backup API,
+so they're consistent while the app is running. Only the newest `BACKUP_KEEP`
+are kept.
+
+Back up now, from the **People** tab (**Back up now**) or from the shell:
+
+```bash
+docker compose exec giftlog python -m app.backup
+```
+
+**Photos are not inside the database.** Include `data/photos/` in your normal
+off-machine backups. The simplest approach is to back up the whole `data/`
+directory, which also captures the 30 nightly copies.
+
+**Restore:**
+
+```bash
+docker compose stop giftlog
+ls data/backups/                                   # pick one
+mv data/gifts.db data/gifts.db.broken              # keep the old one, just in case
+rm -f data/gifts.db-wal data/gifts.db-shm          # stale WAL files must go
+cp data/backups/gifts-20261211-033000.sqlite3 data/gifts.db
+docker compose start giftlog
+```
+
+To check a backup before restoring it:
+`sqlite3 data/backups/<file> "PRAGMA integrity_check; SELECT count(*) FROM gifts;"`
+
+**CSV export:** use **People** → **Export CSV**, or `GET /api/export.csv`. You
+get one row per gift, with the aliases as entered (`from`), the real names
+(`from_people`), and the recipients (`to`).
+
+## Importing the old Google Sheet
+
+1. In Google Sheets, use **File → Download → Comma-separated values**.
+2. Save the file as `import/gifts.csv`. The `import/` folder is git-ignored,
+   so it never gets committed.
+3. Do a dry run. It shows how each column was interpreted and what would be
+   created:
+   ```bash
+   .venv/bin/python scripts/import_csv.py import/gifts.csv --db data/gifts.db --dry-run
+   ```
+   If a column is guessed wrong, force it with `--map item="Gift idea"`,
+   `--map from="Given by"`, and so on. Rows with no year can get one from
+   `--default-year 2019`.
+4. Run it for real. It asks about names that look like the same person
+   (`Grandma` / `Grandma Smith`, or a near-match to someone already in the
+   database) and which name to display, then asks for a final **yes** before
+   writing anything:
+   ```bash
+   .venv/bin/python scripts/import_csv.py import/gifts.csv --db data/gifts.db
+   ```
+   In Docker, mount the CSV and run it inside the container:
+   `docker compose run --rm -v ./import:/import giftlog python scripts/import_csv.py /import/gifts.csv`
+
+The import is safe to repeat: rows that were already imported are skipped.
+Names that differ only in capitalisation ("nana" / "Nana") are merged
+automatically. Cells such as "Mom & Dad" or "Emma, Leo" are split into
+separate people.
+
+## JSON API
+
+The frontend uses the same API you can call from scripts, Home Assistant or an
+MCP server. Interactive docs are at `/docs`.
+
+| Method & path | What |
+|---|---|
+| `GET /api/gifts?q=…&limit=…` | search (same syntax as the app); returns `{parsed, total, results}` |
+| `POST /api/gifts` | create; see below |
+| `GET/PUT/DELETE /api/gifts/{id}` | read / replace / delete |
+| `POST/DELETE /api/gifts/{id}/photo` | upload (multipart `file`) or remove a photo |
+| `GET /api/people`, `POST /api/people` | list / create people |
+| `GET/PATCH/DELETE /api/people/{id}` | read / rename or edit notes / delete (only if the person has no gifts) |
+| `POST /api/people/{id}/aliases` `{alias}` | add alias |
+| `DELETE /api/aliases/{id}` | remove alias (its gifts move to the person's own name) |
+| `POST /api/people/{id}/merge` `{source_id}` | merge `source_id` into `id` |
+| `GET /api/people/suggest?q=` / `GET /api/people/recent?side=from\|to` | typeahead / recent |
+| `GET /api/export.csv`, `POST /api/backup`, `GET /api/health` | data safety |
+
+Create a gift by name. `create_missing` adds unknown people instead of
+returning a 422:
+
+```bash
+curl -X POST https://gifts.example.com/api/gifts \
+  -H 'Content-Type: application/json' \
+  -d '{"year": 2026, "event": "Christmas", "item": "Lego castle",
+       "from_names": ["Nana"], "to_names": ["Emma"], "create_missing": true,
+       "client_id": "optional-idempotency-key"}'
+```
+
+`event` is one of `Birthday`, `Christmas` or `Other`, with an optional
+`event_note` such as "Easter". You can pass `from_alias_ids` / `to_person_ids`
+instead of names.
+
+Scripts have to get past the proxy. Either use an Authentik token or service
+account, or call the container directly from inside the Docker network
+(`http://giftlog:8000`) and set `X-authentik-username` yourself to label the
+entries.
+
+## Development
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pytest                      # parser, alias resolution, API, import
+DB_PATH=./data/dev/gifts.db BACKUP_TIME=off \
+  .venv/bin/uvicorn app.main:app_factory --factory --reload --port 8765
+```
+
+To send a user header while testing locally:
+`curl -H 'X-authentik-username: me' localhost:8765/api/meta`.
+
+Layout:
+
+```
+app/          FastAPI app: main.py (routes), db.py (connection + migrations),
+              search.py (query parser + SQL), people.py (aliases, merge),
+              gifts.py (CRUD + CSV), backup.py, migrations/*.sql
+static/       index.html, app.js, style.css, sw.js, manifest, icons
+scripts/      import_csv.py, make_icons.py
+tests/
+```

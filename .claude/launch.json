@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "giftlog",
+      "runtimeExecutable": ".venv/bin/uvicorn",
+      "runtimeArgs": ["app.main:app_factory", "--factory", "--port", "8765"],
+      "env": { "DB_PATH": "./data/dev/gifts.db", "BACKUP_TIME": "off" },
+      "port": 8765
+    }
+  ]
+}

@@ -1,0 +1,977 @@
+/* Gift Log frontend: plain JS, no build step. */
+"use strict";
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "dataset") Object.assign(el.dataset, v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+};
+const debounce = (fn, ms) => {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+};
+const uuid = () =>
+  crypto.randomUUID ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === "x" ? r : (r & 3) | 8).toString(16);
+      });
+
+/* ================================================================ API */
+
+class ApiError extends Error {
+  /** kind: network | timeout | auth | server | client | aborted */
+  constructor(kind, status, message, data) {
+    super(message);
+    this.kind = kind; this.status = status; this.data = data;
+  }
+  get retryable() { return ["network", "timeout", "auth", "server"].includes(this.kind); }
+}
+
+function detailMessage(data) {
+  if (!data) return "";
+  const d = data.detail;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return d.map((e) => `${(e.loc || []).slice(-1)[0] || ""}: ${e.msg}`).join("; ");
+  return "";
+}
+
+async function api(path, { method = "GET", body, timeout = 15000, signal } = {}) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeout);
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener("abort", () => ctrl.abort(), { once: true });
+  }
+  const opts = { method, signal: ctrl.signal, credentials: "same-origin", headers: {} };
+  if (body instanceof FormData) opts.body = body;
+  else if (body !== undefined) {
+    opts.body = JSON.stringify(body);
+    opts.headers["Content-Type"] = "application/json";
+  }
+  let res;
+  try {
+    res = await fetch(path, opts);
+  } catch (e) {
+    if (signal && signal.aborted) throw new ApiError("aborted", 0, "Cancelled");
+    if (timedOut) throw new ApiError("timeout", 0, "The server took too long to answer");
+    throw new ApiError("network", 0, "Can’t reach the server");
+  } finally {
+    clearTimeout(timer);
+  }
+  setOnline(true);
+  if (res.status === 204) return null;
+  const isJson = (res.headers.get("content-type") || "").includes("json");
+  // If the proxy session expired we get redirected to a login page (HTML).
+  if (!isJson && (res.redirected || res.ok)) {
+    throw new ApiError("auth", res.status, "Signed out — reload the app to sign in again");
+  }
+  let data = null;
+  try { data = isJson ? await res.json() : null; } catch { /* ignore */ }
+  if (!res.ok) {
+    const kind = res.status === 401 || res.status === 403 ? "auth" : res.status >= 500 ? "server" : "client";
+    throw new ApiError(kind, res.status, detailMessage(data) || `Error ${res.status}`, data);
+  }
+  return data;
+}
+
+function setOnline(on) {
+  $("#conn-status").hidden = on;
+}
+window.addEventListener("offline", () => setOnline(false));
+window.addEventListener("online", () => { setOnline(true); Outbox.flush(); });
+
+/* ================================================================ toast */
+
+let toastTimer;
+function toast(msg, { action, onAction, warn = false, ms = 5000 } = {}) {
+  const el = $("#toast");
+  $("#toast-msg").textContent = msg;
+  el.classList.toggle("warn", warn);
+  const btn = $("#toast-action");
+  btn.hidden = !action;
+  btn.textContent = action || "";
+  btn.onclick = action ? () => { el.hidden = true; onAction(); } : null;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), ms);
+}
+
+/* ================================================================ dialog */
+
+const Dialog = {
+  el: null,
+  onClose: null,
+  open(content, onClose) {
+    const d = (this.el = $("#dlg"));
+    d.replaceChildren(content);
+    this.onClose = onClose || null;
+    if (!d.open) d.showModal();
+    // Android back gesture closes the sheet instead of leaving the app.
+    // (We don't history.back() on close: that races with re-opening.)
+    if (!(history.state && history.state.sheet)) history.pushState({ sheet: true }, "");
+  },
+  close() {
+    const d = $("#dlg");
+    if (!d.open) return;
+    d.close();
+    const cb = this.onClose;
+    this.onClose = null;
+    if (cb) cb();
+  },
+};
+window.addEventListener("popstate", () => Dialog.close());
+$("#dlg").addEventListener("cancel", (e) => { e.preventDefault(); Dialog.close(); });
+$("#dlg").addEventListener("click", (e) => { if (e.target.id === "dlg") Dialog.close(); });
+
+function sheet(title, ...body) {
+  return h("div", { class: "sheet-inner" },
+    h("div", { class: "sheet-head" },
+      h("h2", {}, title),
+      h("button", { type: "button", class: "link-btn", onclick: () => Dialog.close() }, "Close")),
+    ...body);
+}
+
+/** Let the user choose an existing person. Resolves to {id, name} or null. */
+function pickPerson(title, { exclude = [] } = {}) {
+  return new Promise(async (resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    const filter = h("input", { class: "input", type: "search", placeholder: "Find a person",
+      autocapitalize: "none" });
+    const list = h("ul", { class: "list" });
+    let people = [];
+    const render = () => {
+      const q = filter.value.trim().toLowerCase();
+      list.replaceChildren(...people
+        .filter((p) => !exclude.includes(p.id))
+        .filter((p) => !q || p.name.toLowerCase().includes(q) ||
+          p.aliases.some((a) => a.alias.toLowerCase().includes(q)))
+        .map((p) => h("li", {}, h("button", { type: "button", onclick: () => {
+          finish(p); Dialog.close();
+        } }, h("span", {}, h("div", { class: "name" }, p.name),
+          p.aliases.length ? h("div", { class: "aka" }, p.aliases.map((a) => a.alias).join(", ")) : null)))));
+    };
+    filter.addEventListener("input", render);
+    Dialog.open(sheet(title, filter, list), () => finish(null));
+    try { people = await api("/api/people"); render(); }
+    catch (e) { list.replaceChildren(h("li", { class: "error" }, e.message)); }
+  });
+}
+
+/* ================================================================ people picker */
+
+class PeoplePicker {
+  /** side: "from" (chips are aliases) or "to" (chips are people). */
+  constructor(root, side) {
+    this.root = root;
+    this.side = side;
+    this.selected = [];
+    this.suggestions = [];
+    this.active = 0;
+    this.cache = new Map();
+    this.recent = [];
+    this.box = h("div", { class: "picker-box" });
+    this.input = h("input", {
+      placeholder: side === "from" ? "Who gave it?" : "Who got it?",
+      autocapitalize: "words", autocomplete: "off", enterkeyhint: "done",
+      "aria-label": side === "from" ? "From" : "To",
+    });
+    this.list = h("ul", { class: "suggest", hidden: true });
+    this.recentRow = h("div", { class: "chips" });
+    root.append(this.box, this.list, this.recentRow);
+    this.box.addEventListener("click", (e) => { if (e.target === this.box) this.input.focus(); });
+    this.input.addEventListener("input", () => this.onInput());
+    this.input.addEventListener("keydown", (e) => this.onKey(e));
+    this.input.addEventListener("blur", () => setTimeout(() => {
+      if (!root.contains(document.activeElement)) this.list.hidden = true;
+    }, 150));
+    this.fetchSuggest = debounce((q) => this.loadSuggest(q), 120);
+    this.render();
+  }
+
+  key(p) { return this.side === "from" ? `a${p.alias_id}` : `p${p.person_id}`; }
+
+  add(p) {
+    if (!this.selected.some((s) => this.key(s) === this.key(p))) this.selected.push(p);
+    this.input.value = "";
+    this.list.hidden = true;
+    this.render();
+    this.input.focus();
+  }
+
+  remove(p) {
+    this.selected = this.selected.filter((s) => this.key(s) !== this.key(p));
+    this.render();
+  }
+
+  set(list) { this.selected = [...list]; this.input.value = ""; this.list.hidden = true; this.render(); }
+  clear() { this.set([]); }
+
+  label(p) {
+    if (this.side === "to") return [p.name, null];
+    return [p.alias, p.alias.toLowerCase() !== p.name.toLowerCase() ? p.name : null];
+  }
+
+  render() {
+    this.box.replaceChildren(
+      ...this.selected.map((p) => {
+        const [main, sub] = this.label(p);
+        return h("button", { type: "button", class: "chip selected", "aria-label": `Remove ${main}`,
+          onclick: () => this.remove(p) },
+          main, sub ? h("span", { class: "sub" }, sub) : null, h("span", { class: "x" }, "×"));
+      }),
+      this.input);
+    const recent = this.recent.filter((r) => !this.selected.some((s) => this.key(s) === this.key(r)));
+    this.recentRow.replaceChildren(...recent.slice(0, 6).map((p) => {
+      const [main] = this.label(p);
+      return h("button", { type: "button", class: "chip recent", onclick: () => this.add(p) }, main);
+    }));
+  }
+
+  async loadRecent() {
+    try { this.recent = await api(`/api/people/recent?side=${this.side}`); this.render(); }
+    catch { /* not critical */ }
+  }
+
+  onInput() {
+    const q = this.input.value.trim();
+    if (!q) { this.list.hidden = true; return; }
+    if (this.cache.has(q.toLowerCase())) this.showSuggest(q, this.cache.get(q.toLowerCase()));
+    this.fetchSuggest(q);
+  }
+
+  async loadSuggest(q) {
+    try {
+      const res = await api(`/api/people/suggest?q=${encodeURIComponent(q)}&limit=8`);
+      this.cache.set(q.toLowerCase(), res);
+      if (this.input.value.trim() === q) this.showSuggest(q, res);
+    } catch (e) {
+      if (this.input.value.trim() === q) this.showSuggest(q, [], e.message);
+    }
+  }
+
+  showSuggest(q, res, error) {
+    let items = res;
+    if (this.side === "to") {  // one row per person
+      const seen = new Set();
+      items = res.filter((r) => !seen.has(r.person_id) && seen.add(r.person_id));
+    }
+    const exact = res.some((r) => r.exact);
+    this.suggestions = items.map((r) => ({ kind: "pick", p: r }));
+    if (!exact) {
+      this.suggestions.push({ kind: "new", q });
+      this.suggestions.push({ kind: "alias", q });
+    }
+    this.active = 0;
+    this.list.replaceChildren(
+      ...(error ? [h("li", { class: "error" }, error)] : []),
+      ...this.suggestions.map((s, i) => h("li", {}, h("button", {
+        type: "button", class: i === 0 ? "active" : "",
+        onmousedown: (e) => e.preventDefault(),  // keep the keyboard up
+        onclick: () => this.choose(s),
+      }, ...this.suggestionLabel(s)))));
+    this.list.hidden = this.suggestions.length === 0;
+  }
+
+  suggestionLabel(s) {
+    if (s.kind === "new") return [h("span", { class: "add" }, `+ Add “${s.q}”`), h("span", { class: "sub" }, " new person")];
+    if (s.kind === "alias") return [h("span", { class: "add" }, `+ “${s.q}” is another name for…`)];
+    const p = s.p;
+    if (this.side === "to") return [p.name, p.alias.toLowerCase() !== p.name.toLowerCase() ? h("span", { class: "sub" }, ` (${p.alias})`) : ""];
+    return [p.alias, p.alias.toLowerCase() !== p.name.toLowerCase() ? h("span", { class: "sub" }, ` → ${p.name}`) : ""];
+  }
+
+  onKey(e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const s = this.suggestions[this.active];
+      if (!this.list.hidden && s && s.kind === "pick") this.choose(s);
+    } else if (e.key === "Backspace" && !this.input.value && this.selected.length) {
+      this.remove(this.selected[this.selected.length - 1]);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const n = this.suggestions.length;
+      if (!n) return;
+      this.active = (this.active + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      $$("button", this.list).forEach((b, i) => b.classList.toggle("active", i === this.active));
+    } else if (e.key === "Escape") {
+      this.list.hidden = true;
+    }
+  }
+
+  async choose(s) {
+    try {
+      if (s.kind === "pick") return this.add(s.p);
+      if (s.kind === "new") {
+        const p = await api("/api/people", { method: "POST", body: { name: s.q } });
+        this.cache.clear();
+        return this.add(fromPerson(p));
+      }
+      if (s.kind === "alias") {
+        const target = await pickPerson(`“${s.q}” is another name for…`);
+        if (!target) return this.input.focus();
+        const p = await api(`/api/people/${target.id}/aliases`, { method: "POST", body: { alias: s.q } });
+        this.cache.clear();
+        const a = p.aliases.find((x) => x.alias.toLowerCase() === s.q.toLowerCase());
+        return this.add({ alias_id: a.id, alias: a.alias, person_id: p.id, name: p.name });
+      }
+    } catch (e) {
+      if (e.status === 409 && e.data && e.data.person) {
+        const o = e.data.person;
+        toast(`${e.message} — picked them`);
+        return this.add({ alias_id: o.alias_id, alias: o.alias, person_id: o.id, name: o.name });
+      }
+      toast(e.message, { warn: true });
+    }
+  }
+
+  /** If text is typed but not chosen, try to resolve it exactly. Returns error text or null. */
+  async commitTyped() {
+    const q = this.input.value.trim();
+    if (!q) return null;
+    let res = this.cache.get(q.toLowerCase());
+    if (!res) {
+      res = await api(`/api/people/suggest?q=${encodeURIComponent(q)}&limit=8`);
+    }
+    const exact = res.find((r) => r.exact);
+    if (exact) { this.add(exact); return null; }
+    this.input.focus();
+    this.showSuggest(q, res);
+    return `Tap a suggestion for “${q}” (or + Add) before saving`;
+  }
+}
+
+function fromPerson(p) {
+  const a = p.aliases.find((x) => x.is_name) || p.aliases[0];
+  return { alias_id: a.id, alias: a.alias, person_id: p.id, name: p.name };
+}
+
+/* ================================================================ outbox */
+// Entries that couldn't reach the server are kept in localStorage and retried.
+
+const Outbox = {
+  KEY: "giftlog.outbox.v1",
+  flushing: false,
+  load() {
+    try { return JSON.parse(localStorage.getItem(this.KEY)) || []; } catch { return []; }
+  },
+  save(list) {
+    localStorage.setItem(this.KEY, JSON.stringify(list));  // may throw (quota) – callers handle
+    this.renderBadge();
+  },
+  add(entry) { const l = this.load(); l.push(entry); this.save(l); },
+  remove(clientId) { this.save(this.load().filter((e) => e.payload.client_id !== clientId)); },
+  renderBadge() {
+    const l = this.load();
+    const b = $("#outbox-badge");
+    b.hidden = l.length === 0;
+    const failed = l.filter((e) => e.error).length;
+    b.textContent = failed ? `⚠ ${l.length} not saved` : `⟳ ${l.length} waiting to upload`;
+  },
+  async flush() {
+    if (this.flushing) return;
+    this.flushing = true;
+    try {
+      for (const entry of this.load()) {
+        try {
+          const g = await api("/api/gifts", { method: "POST", body: entry.payload });
+          if (entry.photo) {
+            try { await uploadPhoto(g.id, dataUrlToBlob(entry.photo)); }
+            catch { toast(`“${g.item}” uploaded, but its photo didn’t`, { warn: true }); }
+          }
+          this.remove(entry.payload.client_id);
+          toast(`Uploaded “${g.item}”`);
+        } catch (e) {
+          if (e.retryable) break;  // still offline – try later
+          const l = this.load();
+          const it = l.find((x) => x.payload.client_id === entry.payload.client_id);
+          if (it) { it.error = e.message; this.save(l); }
+        }
+      }
+    } finally {
+      this.flushing = false;
+      this.renderBadge();
+    }
+  },
+  show() {
+    const list = h("ul", { class: "list" });
+    const render = () => list.replaceChildren(...this.load().map((e) => h("li", {},
+      h("div", { class: "card" }, h("div", { class: "body" },
+        h("div", { class: "item" }, e.payload.item),
+        h("div", { class: "who" }, `${e.payload.event} ${e.payload.year}`),
+        e.error ? h("div", { class: "error" }, e.error) : h("div", { class: "muted small" }, "Waiting for connection"),
+        h("div", { class: "row" },
+          h("button", { type: "button", class: "btn secondary", onclick: () => {
+            Dialog.close(); App.editDraft(e); this.remove(e.payload.client_id);
+          } }, "Edit"),
+          h("button", { type: "button", class: "btn danger", onclick: () => {
+            if (confirm(`Discard “${e.payload.item}”? It has not been saved.`)) { this.remove(e.payload.client_id); render(); }
+          } }, "Discard")))))));
+    render();
+    Dialog.open(sheet("Not uploaded yet",
+      h("p", { class: "muted small" }, "These gifts are stored on this phone only. They upload automatically when the server is reachable."),
+      h("button", { type: "button", class: "btn primary", onclick: async () => { await this.flush(); render(); } }, "Retry now"),
+      list));
+  },
+};
+$("#outbox-badge").addEventListener("click", () => Outbox.show());
+setInterval(() => { if (Outbox.load().length) Outbox.flush(); }, 30000);
+
+/* ================================================================ photos */
+
+async function resizeImage(file, max = 1600, quality = 0.82) {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise((r) => c.toBlob(r, "image/jpeg", quality));
+  } catch {
+    return file;  // let the server deal with it
+  }
+}
+const blobToDataUrl = (b) => new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+function dataUrlToBlob(u) {
+  const [head, b64] = u.split(",");
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: head.slice(5).split(";")[0] });
+}
+function uploadPhoto(giftId, blob) {
+  const fd = new FormData();
+  fd.append("file", blob, "photo.jpg");
+  return api(`/api/gifts/${giftId}/photo`, { method: "POST", body: fd, timeout: 60000 });
+}
+
+/* ================================================================ app */
+
+const App = {
+  meta: null,
+  editing: null,       // gift being edited, or null when adding
+  draft: null,         // add-form state stashed while editing
+  photoBlob: null,     // new photo chosen in the form
+  removePhoto: false,
+  saving: false,
+  lastSaved: null,
+
+  async init() {
+    this.from = new PeoplePicker($("#from-picker"), "from");
+    this.to = new PeoplePicker($("#to-picker"), "to");
+    this.initYear();
+    this.bindForm();
+    Search.init();
+    People.init();
+    $$("#tabbar button").forEach((b) => b.addEventListener("click", () => this.tab(b.dataset.tab)));
+
+    // Hide the tab bar while the keyboard is up so Save sits right above it.
+    document.addEventListener("focusin", (e) => {
+      if (e.target.matches("input:not([type=file]), textarea")) document.body.classList.add("typing");
+    });
+    document.addEventListener("focusout", () => setTimeout(() => {
+      if (!document.activeElement || !document.activeElement.matches("input, textarea")) {
+        document.body.classList.remove("typing");
+      }
+    }, 50));
+
+    const params = new URLSearchParams(location.search);
+    this.tab(params.get("tab") || "add");
+
+    this.setEvent(this.defaultEvent());
+    Outbox.renderBadge();
+    try {
+      this.meta = await api("/api/meta");
+      $("#event-notes").replaceChildren(...this.meta.event_notes.map((n) => h("option", { value: n })));
+      if (this.meta.user) $("#whoami").textContent = `Signed in as ${this.meta.user}`;
+      if (!localStorage.getItem("giftlog.lastEvent") && !this.isChristmasSeason() && this.meta.last_event) {
+        this.setEvent(this.meta.last_event);
+      }
+    } catch (e) {
+      if (e.kind === "auth") toast(e.message, { warn: true, ms: 15000, action: "Reload", onAction: () => location.reload() });
+    }
+    this.from.loadRecent();
+    this.to.loadRecent();
+    Outbox.flush();
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  },
+
+  tab(name) {
+    if (!["add", "search", "people"].includes(name)) name = "add";
+    for (const t of ["add", "search", "people"]) $(`#tab-${t}`).hidden = t !== name;
+    $$("#tabbar button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.tab === name));
+    $$("#tabbar button").forEach((b) => { if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); });
+    $("#main").scrollTop = 0;
+    if (name === "add" && !this.editing) $("#item").focus();
+    if (name === "search") { Search.run(); $("#q").focus(); }
+    if (name === "people") People.load();
+  },
+
+  /* ---------------- year / event */
+  isChristmasSeason() { const m = new Date().getMonth(); return m === 11 || m === 0; },
+  defaultEvent() {
+    if (this.isChristmasSeason()) return "Christmas";
+    return localStorage.getItem("giftlog.lastEvent") || "Birthday";
+  },
+  defaultYear(event) {
+    const d = new Date();
+    // In January, Christmas gifts belong to last year's Christmas.
+    return d.getMonth() === 0 && event === "Christmas" ? d.getFullYear() - 1 : d.getFullYear();
+  },
+  initYear() {
+    const sel = $("#year");
+    const now = new Date().getFullYear();
+    for (let y = now + 1; y >= 1990; y--) sel.append(h("option", { value: y }, String(y)));
+    sel.value = this.defaultYear(this.defaultEvent());
+    $("#year-dec").onclick = () => this.setYear(+sel.value - 1);
+    $("#year-inc").onclick = () => this.setYear(+sel.value + 1);
+  },
+  setYear(y) {
+    const sel = $("#year");
+    if (![...sel.options].some((o) => +o.value === y)) return;
+    sel.value = y;
+  },
+  get year() { return +$("#year").value; },
+  get event() { return $("#event-seg [aria-checked=true]")?.dataset.event || "Christmas"; },
+  setEvent(ev) {
+    $$("#event-seg button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.event === ev)));
+    $("#event-note-wrap").hidden = ev !== "Other";
+  },
+
+  /* ---------------- form */
+  bindForm() {
+    $$("#event-seg button").forEach((b) => b.addEventListener("click", () => {
+      this.setEvent(b.dataset.event);
+      if (b.dataset.event === "Other") $("#event-note").focus();
+    }));
+    $("#gift-form").addEventListener("submit", (e) => { e.preventDefault(); this.save(); });
+    $("#item").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); this.from.input.focus(); }
+    });
+    $("#btn-clear").onclick = () => { this.resetForm(true); $("#item").focus(); };
+    $("#btn-cancel").onclick = () => this.exitEdit();
+    $("#btn-delete").onclick = () => this.deleteEditing();
+    $("#photo-input").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      e.target.value = "";
+      if (!f) return;
+      this.photoBlob = await resizeImage(f);
+      this.removePhoto = false;
+      this.showPhoto(URL.createObjectURL(this.photoBlob));
+    });
+    $("#photo-remove").onclick = () => {
+      this.photoBlob = null;
+      this.removePhoto = true;
+      this.showPhoto(null);
+    };
+  },
+
+  showPhoto(src) {
+    $("#photo-preview").hidden = !src;
+    $("#photo-remove").hidden = !src;
+    if (src) $("#photo-preview").src = src; else $("#photo-preview").removeAttribute("src");
+  },
+
+  showError(msg) {
+    const el = $("#form-error");
+    el.textContent = msg || "";
+    el.hidden = !msg;
+    if (msg) el.scrollIntoView({ block: "nearest" });
+  },
+
+  formState() {
+    return {
+      year: this.year, event: this.event, event_note: $("#event-note").value.trim(),
+      item: $("#item").value.trim(), notes: $("#notes").value.trim(),
+      from: [...this.from.selected], to: [...this.to.selected],
+    };
+  },
+
+  setFormState(s) {
+    this.setYear(s.year);
+    this.setEvent(s.event);
+    $("#event-note").value = s.event_note || "";
+    $("#item").value = s.item || "";
+    $("#notes").value = s.notes || "";
+    this.from.set(s.from || []);
+    this.to.set(s.to || []);
+    $("#more").open = !!s.notes;
+  },
+
+  /** Clear item/from (and photo/notes); keep year/event/to unless `all`. */
+  resetForm(all = false) {
+    $("#item").value = "";
+    $("#notes").value = "";
+    this.from.clear();
+    if (all) {
+      this.to.clear();
+      $("#event-note").value = "";
+    }
+    this.photoBlob = null;
+    this.removePhoto = false;
+    this.showPhoto(null);
+    $("#more").open = false;
+    this.showError(null);
+  },
+
+  setSaving(on) {
+    this.saving = on;
+    const b = $("#btn-save");
+    b.disabled = on;
+    b.classList.toggle("busy", on);
+    $("#btn-delete").disabled = on;
+  },
+
+  async save() {
+    if (this.saving) return;
+    this.showError(null);
+    this.setSaving(true);
+    try {
+      for (const p of [this.from, this.to]) {
+        let err;
+        try { err = await p.commitTyped(); } catch (e) { err = e.message; }
+        if (err) return this.showError(err);
+      }
+      const s = this.formState();
+      if (!s.item) { $("#item").focus(); return this.showError("What was the gift?"); }
+      const payload = {
+        year: s.year, event: s.event, event_note: s.event === "Other" ? s.event_note : "",
+        item: s.item, notes: s.notes,
+        from_alias_ids: s.from.map((p) => p.alias_id), to_person_ids: s.to.map((p) => p.person_id),
+      };
+      if (this.editing) return await this.saveEdit(payload);
+      payload.client_id = uuid();
+      await this.saveNew(payload, s);
+    } finally {
+      this.setSaving(false);
+    }
+  },
+
+  async saveNew(payload, s) {
+    const photo = this.photoBlob;
+    let gift;
+    try {
+      gift = await api("/api/gifts", { method: "POST", body: payload });
+    } catch (e) {
+      if (!e.retryable) return this.showError(e.message);
+      // Couldn't reach the server: keep it on the phone and retry later.
+      try {
+        Outbox.add({ payload, photo: photo ? await blobToDataUrl(photo) : null, saved_at: Date.now(),
+                     labels: { from: s.from, to: s.to } });
+      } catch {
+        return this.showError(`${e.message}. Not saved — please try again.`);
+      }
+      localStorage.setItem("giftlog.lastEvent", s.event);
+      this.resetForm();
+      $("#item").focus();
+      toast(`${e.message} — “${payload.item}” kept on this phone and will upload automatically`, {
+        warn: true, ms: 7000, action: "Undo",
+        onAction: () => { Outbox.remove(payload.client_id); this.restoreAfterUndo(s); },
+      });
+      return;
+    }
+    localStorage.setItem("giftlog.lastEvent", s.event);
+    this.resetForm();
+    $("#item").focus();
+    let photoNote = "";
+    if (photo) {
+      try { await uploadPhoto(gift.id, photo); }
+      catch (e) { photoNote = " (photo failed — add it from Search)"; }
+    }
+    toast(`Saved “${gift.item}”${photoNote}`, {
+      action: "Undo", ms: 6000, warn: !!photoNote,
+      onAction: async () => {
+        try {
+          await api(`/api/gifts/${gift.id}`, { method: "DELETE" });
+          this.restoreAfterUndo(s);
+          toast(`Removed “${gift.item}”`);
+        } catch (e) { toast(`Couldn’t undo: ${e.message}`, { warn: true }); }
+      },
+    });
+    this.from.loadRecent();
+    this.to.loadRecent();
+    Search.stale = true;
+  },
+
+  restoreAfterUndo(s) {
+    if (this.editing) return;
+    this.tab("add");
+    this.setFormState(s);
+    $("#item").focus();
+  },
+
+  /* ---------------- edit mode */
+  enterEdit(g) {
+    if (!this.editing) this.draft = this.formState();
+    this.editing = g;
+    this.tab("add");
+    this.resetForm(true);
+    this.setFormState({
+      year: g.year, event: g.event, event_note: g.event_note, item: g.item, notes: g.notes,
+      from: g.from, to: g.to.map((t) => ({ person_id: t.person_id, name: t.name, alias: t.name })),
+    });
+    this.showPhoto(g.photo_url);
+    if (g.photo_url) $("#more").open = true;
+    $("#edit-banner").hidden = false;
+    $("#edit-banner").textContent = `Editing gift${g.entered_by ? ` · added by ${g.entered_by}` : ""}`;
+    $("#btn-save").textContent = "Save changes";
+    $("#btn-clear").hidden = true;
+    $("#btn-delete").hidden = false;
+    $("#btn-cancel").hidden = false;
+  },
+
+  exitEdit(toSearch = true) {
+    this.editing = null;
+    $("#edit-banner").hidden = true;
+    $("#btn-save").textContent = "Save & add another";
+    $("#btn-clear").hidden = false;
+    $("#btn-delete").hidden = true;
+    $("#btn-cancel").hidden = true;
+    this.resetForm(true);
+    if (this.draft) this.setFormState(this.draft);
+    this.draft = null;
+    if (toSearch) this.tab("search");
+  },
+
+  /** Load an un-uploaded outbox entry back into the form. */
+  editDraft(entry) {
+    if (this.editing) this.exitEdit(false);
+    this.tab("add");
+    const p = entry.payload;
+    this.setFormState({ year: p.year, event: p.event, event_note: p.event_note, item: p.item,
+      notes: p.notes, from: entry.labels?.from || [], to: entry.labels?.to || [] });
+    if (entry.photo) { this.photoBlob = dataUrlToBlob(entry.photo); this.showPhoto(entry.photo); $("#more").open = true; }
+  },
+
+  async saveEdit(payload) {
+    const g = this.editing;
+    try {
+      await api(`/api/gifts/${g.id}`, { method: "PUT", body: payload });
+      if (this.photoBlob) await uploadPhoto(g.id, this.photoBlob);
+      else if (this.removePhoto && g.photo_url) await api(`/api/gifts/${g.id}/photo`, { method: "DELETE" });
+    } catch (e) {
+      return this.showError(e.retryable ? `${e.message}. Not saved yet — try again.` : e.message);
+    }
+    toast(`Updated “${payload.item}”`);
+    Search.stale = true;
+    this.exitEdit();
+  },
+
+  async deleteEditing() {
+    const g = this.editing;
+    if (!g || !confirm(`Delete “${g.item}”? This can’t be undone.`)) return;
+    this.setSaving(true);
+    try {
+      await api(`/api/gifts/${g.id}`, { method: "DELETE" });
+    } catch (e) {
+      return this.showError(e.message);
+    } finally {
+      this.setSaving(false);
+    }
+    toast(`Deleted “${g.item}”`);
+    Search.stale = true;
+    this.exitEdit();
+  },
+};
+
+/* ================================================================ search */
+
+const Search = {
+  ctrl: null,
+  stale: true,
+  lastQ: null,
+  init() {
+    const run = debounce(() => this.run(), 200);
+    $("#q").addEventListener("input", run);
+    $("#q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#q").blur(); this.run(); } });
+    $$("#quick-chips .chip").forEach((c) => c.addEventListener("click", () => {
+      const on = c.getAttribute("aria-pressed") !== "true";
+      c.setAttribute("aria-pressed", String(on));
+      // "This year" and "Last year" are exclusive.
+      if (on && c.dataset.token.endsWith("year")) {
+        $$("#quick-chips .chip").forEach((o) => {
+          if (o !== c && o.dataset.token.endsWith("year")) o.setAttribute("aria-pressed", "false");
+        });
+      }
+      this.run();
+    }));
+  },
+  query() {
+    const tokens = $$("#quick-chips .chip[aria-pressed=true]").map((c) => c.dataset.token);
+    return [$("#q").value.trim(), ...tokens].filter(Boolean).join(" ");
+  },
+  async run() {
+    const q = this.query();
+    if (q === this.lastQ && !this.stale) return;
+    if (this.ctrl) this.ctrl.abort();
+    const ctrl = (this.ctrl = new AbortController());
+    try {
+      const res = await api(`/api/gifts?q=${encodeURIComponent(q)}&limit=100`, { signal: ctrl.signal });
+      this.lastQ = q;
+      this.stale = false;
+      $("#search-error").hidden = true;
+      this.render(res, q);
+    } catch (e) {
+      if (e.kind === "aborted") return;
+      $("#search-error").textContent = e.message;
+      $("#search-error").hidden = false;
+    }
+  },
+  summary(res, q) {
+    const p = res.parsed;
+    const bits = [];
+    for (const f of p.from) bits.push(`from ${f.people.length ? f.people.join(" / ") : `“${f.text}” (nobody)`}`);
+    for (const t of p.to) bits.push(`to ${t.people.length ? t.people.join(" / ") : `“${t.text}” (nobody)`}`);
+    if (p.events.length) bits.push(p.events.join(" or "));
+    if (p.years.length) bits.push(p.years.join(" or "));
+    if (p.terms.length) bits.push(`matching ${p.terms.map((t) => `“${t}”`).join(" + ")}`);
+    const n = res.total === 1 ? "1 gift" : `${res.total} gifts`;
+    if (!q) return `Most recent · ${n}`;
+    return `${n}${bits.length ? " · " + bits.join(" · ") : ""}${res.total > res.results.length ? ` · showing ${res.results.length}` : ""}`;
+  },
+  render(res, q) {
+    $("#search-summary").textContent = this.summary(res, q);
+    const ul = $("#results");
+    if (!res.results.length) {
+      ul.replaceChildren(h("li", { class: "empty" }, q ? "Nothing found. Try fewer words." : "No gifts yet — add one!"));
+      return;
+    }
+    ul.replaceChildren(...res.results.map((g) => h("li", {}, card(g))));
+  },
+};
+
+function card(g) {
+  const from = g.from.map((f) => [
+    f.alias,
+    f.alias.toLowerCase() !== f.name.toLowerCase() ? h("span", { class: "real" }, ` (${f.name})`) : "",
+  ]);
+  const fromNodes = [];
+  from.forEach((f, i) => { if (i) fromNodes.push(", "); fromNodes.push(...f); });
+  const when = `${g.event === "Other" ? (g.event_note || "Other") : g.event} ${g.year}`;
+  return h("div", { class: "card", role: "button", tabindex: "0",
+      onclick: () => App.enterEdit(g), onkeydown: (e) => { if (e.key === "Enter") App.enterEdit(g); } },
+    h("div", { class: "body" },
+      h("div", { class: "top" }, h("span", { class: "item" }, g.item), h("span", { class: "when" }, when)),
+      g.from.length ? h("div", { class: "who" }, "from ", ...fromNodes) : null,
+      g.to.length ? h("div", { class: "who" }, "to ", g.to.map((t) => t.name).join(", ")) : null,
+      g.notes ? h("div", { class: "notes" }, g.notes) : null),
+    g.photo_url ? h("img", { src: g.photo_url, alt: "", loading: "lazy" }) : null);
+}
+
+/* ================================================================ people */
+
+const People = {
+  list: [],
+  init() {
+    $("#people-filter").addEventListener("input", () => this.render());
+    $("#btn-add-person").onclick = () => this.addPerson();
+    $("#btn-backup").onclick = async (e) => {
+      e.target.disabled = true;
+      try { const r = await api("/api/backup", { method: "POST", timeout: 60000 }); toast(`Backup saved: ${r.backup}`); }
+      catch (err) { toast(err.message, { warn: true }); }
+      finally { e.target.disabled = false; }
+    };
+  },
+  async load() {
+    try { this.list = await api("/api/people"); this.render(); }
+    catch (e) { $("#people-list").replaceChildren(h("li", { class: "error" }, e.message)); }
+  },
+  render() {
+    const q = $("#people-filter").value.trim().toLowerCase();
+    const rows = this.list.filter((p) => !q || p.name.toLowerCase().includes(q) ||
+      p.aliases.some((a) => a.alias.toLowerCase().includes(q)));
+    $("#people-list").replaceChildren(...(rows.length ? rows.map((p) => h("li", {},
+      h("button", { type: "button", onclick: () => this.open(p.id) },
+        h("span", {}, h("div", { class: "name" }, p.name),
+          p.aliases.length ? h("div", { class: "aka" }, "aka " + p.aliases.map((a) => a.alias).join(", ")) : null),
+        h("span", { class: "count" }, `${p.gifts_from} from · ${p.gifts_to} to`))))
+      : [h("li", { class: "empty" }, this.list.length ? "No match" : "No people yet")]));
+  },
+  async addPerson() {
+    const name = prompt("Name of the new person");
+    if (!name || !name.trim()) return;
+    try { const p = await api("/api/people", { method: "POST", body: { name } }); await this.load(); this.open(p.id); }
+    catch (e) { toast(e.message, { warn: true }); }
+  },
+  async open(id) {
+    let p;
+    try { p = await api(`/api/people/${id}`); }
+    catch (e) { return toast(e.message, { warn: true }); }
+    const err = h("div", { class: "error", hidden: true });
+    const fail = (e) => { err.textContent = e.message; err.hidden = false; };
+    const refresh = async () => { await this.load(); App.from.cache.clear(); App.to.cache.clear(); this.open(id); };
+
+    const name = h("input", { class: "input grow", value: p.name, autocapitalize: "words" });
+    const notes = h("textarea", { class: "input", rows: 2, placeholder: "Notes" }, p.notes);
+    const aliasIn = h("input", { class: "input grow", placeholder: "e.g. Nana", autocapitalize: "words" });
+
+    const body = sheet(p.name,
+      err,
+      h("section", {},
+        h("h3", {}, "Name"),
+        h("div", { class: "row" }, name,
+          h("button", { type: "button", class: "btn secondary", onclick: async () => {
+            try { await api(`/api/people/${id}`, { method: "PATCH", body: { name: name.value } }); await refresh(); }
+            catch (e) { fail(e); }
+          } }, "Rename")),
+        h("p", { class: "muted small" }, "The old name is kept as an alias.")),
+      h("section", {},
+        h("h3", {}, "Also known as"),
+        h("div", { class: "chips" }, ...p.aliases.filter((a) => !a.is_name).map((a) =>
+          h("button", { type: "button", class: "chip selected", onclick: async () => {
+            if (!confirm(`Remove alias “${a.alias}”?${a.uses ? ` Its ${a.uses} gift(s) will show as from ${p.name}.` : ""}`)) return;
+            try { await api(`/api/aliases/${a.id}`, { method: "DELETE" }); await refresh(); } catch (e) { fail(e); }
+          } }, a.alias, a.uses ? h("span", { class: "sub" }, String(a.uses)) : null, h("span", { class: "x" }, "×")))),
+        h("form", { class: "row", onsubmit: async (e) => {
+          e.preventDefault();
+          if (!aliasIn.value.trim()) return;
+          try { await api(`/api/people/${id}/aliases`, { method: "POST", body: { alias: aliasIn.value } }); await refresh(); }
+          catch (e2) { fail(e2); }
+        } }, aliasIn, h("button", { class: "btn secondary" }, "Add alias"))),
+      h("section", {},
+        h("h3", {}, "Notes"), notes,
+        h("button", { type: "button", class: "btn secondary", style: "margin-top:8px", onclick: async () => {
+          try { await api(`/api/people/${id}`, { method: "PATCH", body: { notes: notes.value } }); toast("Notes saved"); }
+          catch (e) { fail(e); }
+        } }, "Save notes")),
+      h("section", {},
+        h("h3", {}, `Gifts · ${p.gifts_from} from · ${p.gifts_to} to`),
+        h("div", { class: "row" },
+          h("button", { type: "button", class: "btn secondary", onclick: () => {
+            Dialog.close(); $("#q").value = `from ${p.name}`; App.tab("search");
+          } }, "Gifts from"),
+          h("button", { type: "button", class: "btn secondary", onclick: () => {
+            Dialog.close(); $("#q").value = `to ${p.name}`; App.tab("search");
+          } }, "Gifts to"))),
+      h("section", {},
+        h("h3", {}, "Merge"),
+        h("p", { class: "muted small" }, `Same person entered twice? Merge them into ${p.name}: their names become aliases and all their gifts move here.`),
+        h("button", { type: "button", class: "btn secondary", onclick: async () => {
+          const src = await pickPerson(`Merge into ${p.name}…`, { exclude: [id] });
+          if (!src) return this.open(id);
+          if (!confirm(`Merge “${src.name}” into “${p.name}”? ${src.name} will be removed and all their gifts and aliases moved to ${p.name}.`)) return this.open(id);
+          try { await api(`/api/people/${id}/merge`, { method: "POST", body: { source_id: src.id } }); Search.stale = true; await refresh(); toast(`Merged ${src.name} into ${p.name}`); }
+          catch (e) { await this.open(id); toast(e.message, { warn: true }); }
+        } }, "Merge another person into this one…")),
+      !p.gifts_from && !p.gifts_to ? h("section", {},
+        h("button", { type: "button", class: "btn danger", onclick: async () => {
+          if (!confirm(`Delete ${p.name}?`)) return;
+          try { await api(`/api/people/${id}`, { method: "DELETE" }); Dialog.close(); this.load(); } catch (e) { fail(e); }
+        } }, "Delete person")) : null);
+    Dialog.open(body);
+  },
+};
+
+App.init();

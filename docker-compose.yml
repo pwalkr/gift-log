@@ -1,0 +1,22 @@
+# Example: Gift Log behind Authentik (or any reverse proxy that sets the
+# X-authentik-username header). Don't publish the port to the internet:
+# anything that can reach the container directly can claim to be any user.
+services:
+  giftlog:
+    build: .
+    image: giftlog:latest
+    container_name: giftlog
+    restart: unless-stopped
+    environment:
+      TZ: America/New_York          # used for the nightly backup time
+      DB_PATH: /data/gifts.db
+      BACKUP_DIR: /data/backups
+      BACKUP_KEEP: "30"
+      BACKUP_TIME: "03:30"
+      USER_HEADER: X-authentik-username
+    volumes:
+      - ./data:/data
+    # Only reachable from the host (for the proxy); or drop this and put the
+    # container on the proxy's Docker network instead.
+    ports:
+      - "127.0.0.1:8000:8000"

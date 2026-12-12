@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Gift Log</title>
+  <meta name="theme-color" content="#fbf7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17181b" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
+  <!-- use-credentials so the manifest request carries the proxy's session cookie -->
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="icon" href="/icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Gift Log</h1>
+    <button id="outbox-badge" class="badge" hidden type="button"></button>
+    <span id="conn-status" class="conn" hidden>Offline</span>
+  </header>
+
+  <main id="main">
+    <!-- ============================================================ ADD -->
+    <section id="tab-add" class="tab" aria-label="Add gift">
+      <form id="gift-form" autocomplete="off" novalidate>
+        <div id="edit-banner" class="edit-banner" hidden>Editing gift</div>
+
+        <div class="row when">
+          <div class="year-stepper" role="group" aria-label="Year">
+            <button type="button" class="icon-btn" id="year-dec" aria-label="Previous year">−</button>
+            <select id="year" aria-label="Year"></select>
+            <button type="button" class="icon-btn" id="year-inc" aria-label="Next year">+</button>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Event" id="event-seg">
+            <button type="button" role="radio" data-event="Christmas">Christmas</button>
+            <button type="button" role="radio" data-event="Birthday">Birthday</button>
+            <button type="button" role="radio" data-event="Other">Other</button>
+          </div>
+        </div>
+        <div id="event-note-wrap" hidden>
+          <input id="event-note" class="input" placeholder="Occasion (e.g. Easter)" list="event-notes"
+                 autocapitalize="words" enterkeyhint="next" maxlength="200">
+          <datalist id="event-notes"></datalist>
+        </div>
+
+        <label class="field">
+          <span class="label">Gift</span>
+          <input id="item" class="input big" placeholder="What was it?" autocapitalize="sentences"
+                 enterkeyhint="next" maxlength="500" required>
+        </label>
+
+        <div class="field">
+          <span class="label">From</span>
+          <div class="picker" id="from-picker"></div>
+        </div>
+
+        <div class="field">
+          <span class="label">To</span>
+          <div class="picker" id="to-picker"></div>
+        </div>
+
+        <details id="more">
+          <summary>Notes &amp; photo</summary>
+          <label class="field">
+            <span class="label">Notes</span>
+            <textarea id="notes" class="input" rows="2" placeholder="Size, store, thank-you sent…"
+                      autocapitalize="sentences" maxlength="5000"></textarea>
+          </label>
+          <div class="photo-row">
+            <label class="btn secondary" for="photo-input">📷 Photo</label>
+            <input id="photo-input" type="file" accept="image/*" capture="environment" hidden>
+            <img id="photo-preview" alt="" hidden>
+            <button type="button" id="photo-remove" class="link-btn" hidden>Remove photo</button>
+          </div>
+        </details>
+
+        <div id="form-error" class="error" role="alert" hidden></div>
+
+        <div class="actionbar">
+          <button type="button" id="btn-clear" class="btn secondary">Clear</button>
+          <button type="button" id="btn-delete" class="btn danger" hidden>Delete</button>
+          <button type="button" id="btn-cancel" class="btn secondary" hidden>Cancel</button>
+          <button type="submit" id="btn-save" class="btn primary grow">Save &amp; add another</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ========================================================= SEARCH -->
+    <section id="tab-search" class="tab" aria-label="Search" hidden>
+      <div class="search-head">
+        <input id="q" class="input big" type="search" placeholder="lego, nana 2025, from mom last year…"
+               autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search">
+        <div class="chips" id="quick-chips">
+          <button type="button" class="chip" data-token="this year">This year</button>
+          <button type="button" class="chip" data-token="last year">Last year</button>
+          <button type="button" class="chip" data-token="christmas">Christmas</button>
+          <button type="button" class="chip" data-token="birthday">Birthday</button>
+        </div>
+        <div id="search-summary" class="muted small"></div>
+      </div>
+      <div id="search-error" class="error" role="alert" hidden></div>
+      <ul id="results" class="cards"></ul>
+    </section>
+
+    <!-- ========================================================= PEOPLE -->
+    <section id="tab-people" class="tab" aria-label="People" hidden>
+      <div class="row">
+        <input id="people-filter" class="input grow" type="search" placeholder="Filter people"
+               autocapitalize="none">
+        <button type="button" id="btn-add-person" class="btn secondary">+ Person</button>
+      </div>
+      <ul id="people-list" class="list"></ul>
+      <div class="tools">
+        <a class="btn secondary" href="/api/export.csv" download>⬇ Export CSV</a>
+        <button type="button" class="btn secondary" id="btn-backup">Back up now</button>
+      </div>
+      <p class="muted small" id="whoami"></p>
+    </section>
+  </main>
+
+  <nav class="tabbar" id="tabbar">
+    <button type="button" data-tab="add" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Add</button>
+    <button type="button" data-tab="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Search</button>
+    <button type="button" data-tab="people"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/></svg>People</button>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toast-msg"></span>
+    <button type="button" id="toast-action" class="link-btn" hidden></button>
+  </div>
+
+  <!-- Person detail / picker / outbox dialogs are built in JS -->
+  <dialog id="dlg" class="sheet"></dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

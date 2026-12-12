@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+/data/
+# Private CSV exports dropped here for the one-time import
+/import/*
+!/import/.gitkeep
