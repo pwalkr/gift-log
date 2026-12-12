@@ -20,7 +20,7 @@ class Settings:
     max_photo_px: int = 1600
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         db_path = Path(os.environ.get("DB_PATH", "./data/gifts.db")).resolve()
         base = db_path.parent
         return cls(

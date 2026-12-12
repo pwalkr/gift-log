@@ -9,9 +9,10 @@ import logging
 import re
 import secrets
 import sqlite3
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -135,8 +136,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(sqlite3.IntegrityError)
     async def _integrity(_req, exc):
-        return JSONResponse({"detail": f"Conflicts with existing data: {exc}"},
-                            status_code=409)
+        return JSONResponse({"detail": f"Conflicts with existing data: {exc}"}, status_code=409)
 
     # ---------------------------------------------------------- meta
 
@@ -150,10 +150,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         last = conn.execute(
             "SELECT event FROM gifts ORDER BY entered_at DESC, id DESC LIMIT 1"
         ).fetchone()
-        notes = [r[0] for r in conn.execute(
-            """SELECT event_note FROM gifts WHERE event_note != ''
+        notes = [
+            r[0]
+            for r in conn.execute(
+                """SELECT event_note FROM gifts WHERE event_note != ''
                 GROUP BY event_note COLLATE NOCASE ORDER BY count(*) DESC LIMIT 20"""
-        )]
+            )
+        ]
         return {
             "user": current_user(request),
             "today": date.today().isoformat(),
@@ -173,8 +176,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return people_mod.suggest(conn, q, limit)
 
     @app.get("/api/people/recent")
-    def recent(side: Literal["from", "to"] = "from", limit: int = Query(8, ge=1, le=30),
-               conn=Depends(get_conn)):
+    def recent(
+        side: Literal["from", "to"] = "from",
+        limit: int = Query(8, ge=1, le=30),
+        conn=Depends(get_conn),
+    ):
         return people_mod.recent(conn, side, limit)
 
     @app.post("/api/people", status_code=201)
@@ -227,19 +233,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return gifts_mod.get_gift(conn, gift_id)
 
     @app.post("/api/gifts", status_code=201)
-    def create_gift(body: GiftIn, request: Request, response: Response,
-                    conn=Depends(get_conn)):
+    def create_gift(body: GiftIn, request: Request, response: Response, conn=Depends(get_conn)):
         existing = gifts_mod.find_by_client_id(conn, body.client_id)
         if existing is None:
             try:
                 with db.transaction(conn):
                     existing = gifts_mod.find_by_client_id(conn, body.client_id)
                     if existing is None:
-                        gift_id = gifts_mod.create_gift(conn, body.model_dump(),
-                                                        current_user(request))
+                        gift_id = gifts_mod.create_gift(
+                            conn, body.model_dump(), current_user(request)
+                        )
                         return gifts_mod.get_gift(conn, gift_id)
             except people_mod.NotFound as e:
-                raise HTTPException(422, str(e))
+                raise HTTPException(422, str(e)) from e
         response.status_code = 200  # idempotent replay
         return gifts_mod.get_gift(conn, existing)
 
@@ -250,7 +256,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with db.transaction(conn):
                 gifts_mod.update_gift(conn, gift_id, body.model_dump())
         except people_mod.NotFound as e:
-            raise HTTPException(422, str(e))
+            raise HTTPException(422, str(e)) from e
         return gifts_mod.get_gift(conn, gift_id)
 
     @app.delete("/api/gifts/{gift_id}", status_code=204)
@@ -277,16 +283,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             img = Image.open(io.BytesIO(raw))
             img = ImageOps.exif_transpose(img)
             img = img.convert("RGB")
-        except (UnidentifiedImageError, OSError):
-            raise HTTPException(400, "That file isn't an image I can read")
+        except (UnidentifiedImageError, OSError) as e:
+            raise HTTPException(400, "That file isn't an image I can read") from e
         img.thumbnail((settings.max_photo_px, settings.max_photo_px))
         name = f"{gift_id}-{secrets.token_hex(4)}.jpg"
         tmp = settings.photo_dir / (name + ".partial")
         img.save(tmp, "JPEG", quality=82, optimize=True)
         tmp.replace(settings.photo_dir / name)
         with db.transaction(conn):
-            conn.execute("UPDATE gifts SET photo_path = ?, updated_at = ? WHERE id = ?",
-                         (name, db.utcnow(), gift_id))
+            conn.execute(
+                "UPDATE gifts SET photo_path = ?, updated_at = ? WHERE id = ?",
+                (name, db.utcnow(), gift_id),
+            )
         _remove_photo(old)
         return gifts_mod.get_gift(conn, gift_id)
 
@@ -294,8 +302,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def delete_photo(gift_id: int, conn=Depends(get_conn)):
         old = gifts_mod.get_gift(conn, gift_id)["photo_path"]
         with db.transaction(conn):
-            conn.execute("UPDATE gifts SET photo_path = NULL, updated_at = ? WHERE id = ?",
-                         (db.utcnow(), gift_id))
+            conn.execute(
+                "UPDATE gifts SET photo_path = NULL, updated_at = ? WHERE id = ?",
+                (db.utcnow(), gift_id),
+            )
         _remove_photo(old)
         return gifts_mod.get_gift(conn, gift_id)
 
@@ -304,8 +314,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = settings.photo_dir / name
         if not PHOTO_NAME_RE.match(name) or not path.is_file():
             raise HTTPException(404, "No such photo")
-        return FileResponse(path, media_type="image/jpeg",
-                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+        return FileResponse(
+            path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
 
     # ---------------------------------------------------------- data safety
 
@@ -313,21 +326,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def export(conn=Depends(get_conn)):
         body = gifts_mod.export_csv(conn)
         fname = f"gift-log-{date.today().isoformat()}.csv"
-        return Response(body, media_type="text/csv; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+        return Response(
+            body,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
 
     @app.post("/api/backup")
     def backup():
         path = backup_mod.backup_now(settings)
-        return {"backup": path.name,
-                "kept": [p.name for p in backup_mod.list_backups(settings.backup_dir)]}
+        return {
+            "backup": path.name,
+            "kept": [p.name for p in backup_mod.list_backups(settings.backup_dir)],
+        }
 
     # ---------------------------------------------------------- frontend
 
     @app.get("/sw.js", include_in_schema=False)
     def service_worker():
-        return FileResponse(STATIC_DIR / "sw.js", media_type="text/javascript",
-                            headers={"Cache-Control": "no-cache"})
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/", include_in_schema=False)
     def index():
@@ -338,5 +359,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def app_factory() -> FastAPI:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     return create_app()

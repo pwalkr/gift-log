@@ -21,8 +21,12 @@ def gift(size: int, scale: float, rounded: bool) -> Image.Image:
     c = s / 2
     u = s * scale / 100  # units of 1% of the content area
     # box body and lid
-    d.rounded_rectangle([c - 30 * u, c - 6 * u, c + 30 * u, c + 34 * u], radius=int(4 * u), fill=BOX)
-    d.rounded_rectangle([c - 36 * u, c - 20 * u, c + 36 * u, c - 4 * u], radius=int(4 * u), fill=BOX)
+    d.rounded_rectangle(
+        [c - 30 * u, c - 6 * u, c + 30 * u, c + 34 * u], radius=int(4 * u), fill=BOX
+    )
+    d.rounded_rectangle(
+        [c - 36 * u, c - 20 * u, c + 36 * u, c - 4 * u], radius=int(4 * u), fill=BOX
+    )
     # ribbon
     d.rectangle([c - 6 * u, c - 20 * u, c + 6 * u, c + 34 * u], fill=RIBBON)
     # bow loops

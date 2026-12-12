@@ -20,16 +20,36 @@ from . import people as people_mod
 from .db import like_escape
 
 EVENT_WORDS = {
-    "christmas": "Christmas", "xmas": "Christmas", "x-mas": "Christmas",
+    "christmas": "Christmas",
+    "xmas": "Christmas",
+    "x-mas": "Christmas",
     "christmases": "Christmas",
-    "birthday": "Birthday", "birthdays": "Birthday", "bday": "Birthday",
-    "b-day": "Birthday", "bdays": "Birthday",
+    "birthday": "Birthday",
+    "birthdays": "Birthday",
+    "bday": "Birthday",
+    "b-day": "Birthday",
+    "bdays": "Birthday",
     "other": "Other",
 }
 FROM_WORDS = {"from", "by"}
 TO_WORDS = {"to", "for"}
-STOPWORDS = {"the", "a", "an", "and", "in", "on", "of", "gift", "gifts",
-             "present", "presents", "what", "did", "give", "gave"}
+STOPWORDS = {
+    "the",
+    "a",
+    "an",
+    "and",
+    "in",
+    "on",
+    "of",
+    "gift",
+    "gifts",
+    "present",
+    "presents",
+    "what",
+    "did",
+    "give",
+    "gave",
+}
 YEAR_RE = re.compile(r"^(19|20)\d\d$")
 TOKEN_RE = re.compile(r"[\w'’\-]+", re.UNICODE)
 
@@ -43,8 +63,7 @@ class ParsedQuery:
     terms: list[str] = field(default_factory=list)
 
     def is_empty(self) -> bool:
-        return not (self.years or self.events or self.from_phrases
-                    or self.to_phrases or self.terms)
+        return not (self.years or self.events or self.from_phrases or self.to_phrases or self.terms)
 
 
 def _strip_possessive(tok: str) -> str:
@@ -128,13 +147,11 @@ def _fts_query(term: str) -> str:
     return '"' + term.replace('"', '""') + '"*'
 
 
-def search(conn: sqlite3.Connection, q: str, limit: int = 200,
-           today: date | None = None) -> dict:
+def search(conn: sqlite3.Connection, q: str, limit: int = 200, today: date | None = None) -> dict:
     pq = parse_query(q, today)
     where: list[str] = []
     params: list = []
-    summary: dict = {"years": pq.years, "events": pq.events, "from": [], "to": [],
-                     "terms": []}
+    summary: dict = {"years": pq.years, "events": pq.events, "from": [], "to": [], "terms": []}
     impossible = False
 
     if pq.years:
@@ -150,9 +167,16 @@ def search(conn: sqlite3.Connection, q: str, limit: int = 200,
             ids, leftover = resolve_phrase(conn, words)
             terms += leftover
             matched = " ".join(words[: len(words) - len(leftover)]) if ids else words[0]
-            names = [r[0] for r in conn.execute(
-                f"SELECT name FROM people WHERE id IN ({','.join('?' * len(ids))})", ids
-            )] if ids else []
+            names = (
+                [
+                    r[0]
+                    for r in conn.execute(
+                        f"SELECT name FROM people WHERE id IN ({','.join('?' * len(ids))})", ids
+                    )
+                ]
+                if ids
+                else []
+            )
             summary[side].append({"text": matched, "people": names})
             if not ids:
                 impossible = True
@@ -165,9 +189,7 @@ def search(conn: sqlite3.Connection, q: str, limit: int = 200,
                                   WHERE a.person_id IN ({marks}))"""
                 )
             else:
-                where.append(
-                    f"g.id IN (SELECT gift_id FROM gift_to WHERE person_id IN ({marks}))"
-                )
+                where.append(f"g.id IN (SELECT gift_id FROM gift_to WHERE person_id IN ({marks}))")
             params += ids
 
     for t in terms:
@@ -222,8 +244,12 @@ def hydrate(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
         ids,
     ):
         froms[r["gift_id"]].append(
-            {"alias_id": r["alias_id"], "alias": r["alias"], "person_id": r["person_id"],
-             "name": r["name"]}
+            {
+                "alias_id": r["alias_id"],
+                "alias": r["alias"],
+                "person_id": r["person_id"],
+                "name": r["name"],
+            }
         )
     for r in conn.execute(
         f"""SELECT gt.gift_id, p.id AS person_id, p.name

@@ -69,9 +69,17 @@ def create_gift(conn: sqlite3.Connection, data: dict, entered_by: str | None) ->
         """INSERT INTO gifts (year, event, event_note, item, notes, entered_by,
                               entered_at, updated_at, client_id)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (data["year"], data["event"], data.get("event_note") or "", data["item"].strip(),
-         data.get("notes") or "", entered_by, data.get("entered_at") or now, now,
-         data.get("client_id")),
+        (
+            data["year"],
+            data["event"],
+            data.get("event_note") or "",
+            data["item"].strip(),
+            data.get("notes") or "",
+            entered_by,
+            data.get("entered_at") or now,
+            now,
+            data.get("client_id"),
+        ),
     )
     gift_id = cur.lastrowid
     _write_parties(conn, gift_id, from_ids, to_ids)
@@ -85,8 +93,15 @@ def update_gift(conn: sqlite3.Connection, gift_id: int, data: dict) -> None:
     conn.execute(
         """UPDATE gifts SET year = ?, event = ?, event_note = ?, item = ?, notes = ?,
                             updated_at = ? WHERE id = ?""",
-        (data["year"], data["event"], data.get("event_note") or "", data["item"].strip(),
-         data.get("notes") or "", utcnow(), gift_id),
+        (
+            data["year"],
+            data["event"],
+            data.get("event_note") or "",
+            data["item"].strip(),
+            data.get("notes") or "",
+            utcnow(),
+            gift_id,
+        ),
     )
     _write_parties(conn, gift_id, from_ids, to_ids)
 
@@ -100,25 +115,45 @@ def delete_gift(conn: sqlite3.Connection, gift_id: int) -> str | None:
     return row[0]
 
 
-CSV_COLUMNS = ["id", "year", "event", "event_note", "item", "from", "from_people", "to",
-               "notes", "photo", "entered_by", "entered_at", "updated_at"]
+CSV_COLUMNS = [
+    "id",
+    "year",
+    "event",
+    "event_note",
+    "item",
+    "from",
+    "from_people",
+    "to",
+    "notes",
+    "photo",
+    "entered_by",
+    "entered_at",
+    "updated_at",
+]
 
 
 def export_csv(conn: sqlite3.Connection) -> str:
-    rows = conn.execute(
-        "SELECT * FROM gifts ORDER BY year DESC, event, entered_at, id"
-    ).fetchall()
+    rows = conn.execute("SELECT * FROM gifts ORDER BY year DESC, event, entered_at, id").fetchall()
     buf = io.StringIO()
     buf.write("﻿")  # BOM so Excel opens UTF-8 correctly; Sheets ignores it
     w = csv.writer(buf)
     w.writerow(CSV_COLUMNS)
     for g in hydrate(conn, rows):
-        w.writerow([
-            g["id"], g["year"], g["event"], g["event_note"], g["item"],
-            "; ".join(f["alias"] for f in g["from"]),
-            "; ".join(dict.fromkeys(f["name"] for f in g["from"])),
-            "; ".join(t["name"] for t in g["to"]),
-            g["notes"], g["photo_path"] or "", g["entered_by"] or "",
-            g["entered_at"], g["updated_at"],
-        ])
+        w.writerow(
+            [
+                g["id"],
+                g["year"],
+                g["event"],
+                g["event_note"],
+                g["item"],
+                "; ".join(f["alias"] for f in g["from"]),
+                "; ".join(dict.fromkeys(f["name"] for f in g["from"])),
+                "; ".join(t["name"] for t in g["to"]),
+                g["notes"],
+                g["photo_path"] or "",
+                g["entered_by"] or "",
+                g["entered_at"],
+                g["updated_at"],
+            ]
+        )
     return buf.getvalue()

@@ -24,8 +24,14 @@ def alias_id(person, alias):
 
 
 def mk_gift(client, item, from_ids=(), to_ids=(), year=2025, event="Christmas", **kw):
-    body = {"year": year, "event": event, "item": item,
-            "from_alias_ids": list(from_ids), "to_person_ids": list(to_ids), **kw}
+    body = {
+        "year": year,
+        "event": event,
+        "item": item,
+        "from_alias_ids": list(from_ids),
+        "to_person_ids": list(to_ids),
+        **kw,
+    }
     r = client.post("/api/gifts", json=body)
     assert r.status_code in (200, 201), r.text
     return r.json()
@@ -52,23 +58,34 @@ def test_entered_by_from_authentik_header(client):
     nana = mk_person(client, "Nana")
     r = client.post(
         "/api/gifts",
-        json={"year": 2025, "event": "Christmas", "item": "Lego",
-              "from_alias_ids": [alias_id(nana, "Nana")]},
+        json={
+            "year": 2025,
+            "event": "Christmas",
+            "item": "Lego",
+            "from_alias_ids": [alias_id(nana, "Nana")],
+        },
         headers={"X-authentik-username": "jane"},
     )
     assert r.status_code == 201
     assert r.json()["entered_by"] == "jane"
-    assert client.get("/api/meta", headers={"X-authentik-username": "jane"}).json()["user"] == "jane"
+    assert (
+        client.get("/api/meta", headers={"X-authentik-username": "jane"}).json()["user"] == "jane"
+    )
 
 
 def test_create_gift_full_shape(client):
     nana = mk_person(client, "Margaret", "Nana")
     emma = mk_person(client, "Emma")
-    g = mk_gift(client, "  Lego castle ", [alias_id(nana, "Nana")], [emma["id"]],
-                notes="big one")
+    g = mk_gift(client, "  Lego castle ", [alias_id(nana, "Nana")], [emma["id"]], notes="big one")
     assert g["item"] == "Lego castle"
-    assert g["from"] == [{"alias_id": alias_id(nana, "Nana"), "alias": "Nana",
-                          "person_id": nana["id"], "name": "Margaret"}]
+    assert g["from"] == [
+        {
+            "alias_id": alias_id(nana, "Nana"),
+            "alias": "Nana",
+            "person_id": nana["id"],
+            "name": "Margaret",
+        }
+    ]
     assert g["to"] == [{"person_id": emma["id"], "name": "Emma"}]
     assert g["entered_at"] and g["updated_at"]
     assert client.get(f"/api/gifts/{g['id']}").json()["item"] == "Lego castle"
@@ -79,19 +96,37 @@ def test_create_gift_validation(client):
     assert r.status_code == 422
     r = client.post("/api/gifts", json={"year": 2025, "event": "Other", "item": "   "})
     assert r.status_code == 422
-    r = client.post("/api/gifts", json={"year": 2025, "event": "Other", "item": "x",
-                                        "from_alias_ids": [999]})
+    r = client.post(
+        "/api/gifts", json={"year": 2025, "event": "Other", "item": "x", "from_alias_ids": [999]}
+    )
     assert r.status_code == 422
 
 
 def test_create_gift_by_names_for_scripts(client):
-    r = client.post("/api/gifts", json={"year": 2025, "event": "Other", "item": "Egg",
-                                        "event_note": "Easter", "from_names": ["Aunt Bee"]})
+    r = client.post(
+        "/api/gifts",
+        json={
+            "year": 2025,
+            "event": "Other",
+            "item": "Egg",
+            "event_note": "Easter",
+            "from_names": ["Aunt Bee"],
+        },
+    )
     assert r.status_code == 422
     assert "Aunt Bee" in r.json()["detail"]
-    r = client.post("/api/gifts", json={"year": 2025, "event": "Other", "item": "Egg",
-                                        "event_note": "Easter", "from_names": ["Aunt Bee"],
-                                        "to_names": ["Emma"], "create_missing": True})
+    r = client.post(
+        "/api/gifts",
+        json={
+            "year": 2025,
+            "event": "Other",
+            "item": "Egg",
+            "event_note": "Easter",
+            "from_names": ["Aunt Bee"],
+            "to_names": ["Emma"],
+            "create_missing": True,
+        },
+    )
     assert r.status_code == 201
     g = r.json()
     assert g["from"][0]["alias"] == "Aunt Bee"
@@ -111,9 +146,15 @@ def test_update_and_delete_gift(client):
     mom = mk_person(client, "Mom")
     dad = mk_person(client, "Dad")
     g = mk_gift(client, "Mug", [alias_id(mom, "Mom")])
-    r = client.put(f"/api/gifts/{g['id']}", json={
-        "year": 2024, "event": "Birthday", "item": "Big mug",
-        "from_alias_ids": [alias_id(mom, "Mom"), alias_id(dad, "Dad")]})
+    r = client.put(
+        f"/api/gifts/{g['id']}",
+        json={
+            "year": 2024,
+            "event": "Birthday",
+            "item": "Big mug",
+            "from_alias_ids": [alias_id(mom, "Mom"), alias_id(dad, "Dad")],
+        },
+    )
     assert r.status_code == 200
     u = r.json()
     assert (u["year"], u["event"], u["item"]) == (2024, "Birthday", "Big mug")
@@ -138,17 +179,19 @@ def test_search_routes(client):
     mk_gift(client, "Chocolate egg", [m], year=this_year, event="Other", event_note="Easter")
 
     def items(q):
-        return sorted(g["item"] for g in client.get("/api/gifts", params={"q": q}).json()["results"])
+        return sorted(
+            g["item"] for g in client.get("/api/gifts", params={"q": q}).json()["results"]
+        )
 
     assert items("lego") == ["Lego castle"]
-    assert items("dino") == ["Dinosaur book"]          # FTS prefix
-    assert items("saur") == ["Dinosaur book"]          # substring fallback
+    assert items("dino") == ["Dinosaur book"]  # FTS prefix
+    assert items("saur") == ["Dinosaur book"]  # substring fallback
     assert items("nana") == ["Jigsaw", "Lego castle"]  # all aliases roll up
     assert items(f"nana {this_year}") == ["Lego castle"]
     assert items("from mom last year") == ["Dinosaur book"]
     assert items("christmas 2024") == ["Jigsaw"]
     assert items("birthday") == ["Bike"]
-    assert items("easter") == ["Chocolate egg"]        # event_note
+    assert items("easter") == ["Chocolate egg"]  # event_note
     assert items("to emma bike") == ["Bike"]
     assert items("from nobody") == []
     assert len(items("")) == 5
@@ -223,15 +266,17 @@ def test_photo_upload_resizes(client, settings):
     g = mk_gift(client, "Kite")
     buf = io.BytesIO()
     Image.new("RGB", (4000, 3000), "red").save(buf, "PNG")
-    r = client.post(f"/api/gifts/{g['id']}/photo",
-                    files={"file": ("kite.png", buf.getvalue(), "image/png")})
+    r = client.post(
+        f"/api/gifts/{g['id']}/photo", files={"file": ("kite.png", buf.getvalue(), "image/png")}
+    )
     assert r.status_code == 200, r.text
     url = r.json()["photo_url"]
     img = client.get(url)
     assert img.status_code == 200
     assert max(Image.open(io.BytesIO(img.content)).size) == settings.max_photo_px
-    r = client.post(f"/api/gifts/{g['id']}/photo",
-                    files={"file": ("x.txt", b"not an image", "text/plain")})
+    r = client.post(
+        f"/api/gifts/{g['id']}/photo", files={"file": ("x.txt", b"not an image", "text/plain")}
+    )
     assert r.status_code == 400
     name = url.rsplit("/", 1)[1]
     client.delete(f"/api/gifts/{g['id']}")
@@ -247,7 +292,9 @@ def test_backup_route_and_prune(client, settings):
     names = set()
     for _ in range(5):
         names.add(client.post("/api/backup").json()["backup"])
-        import time; time.sleep(1.01)  # filenames have 1s resolution
+        import time
+
+        time.sleep(1.01)  # filenames have 1s resolution
     kept = sorted(p.name for p in settings.backup_dir.glob("*.sqlite3"))
     assert len(kept) == settings.backup_keep
     c = sqlite3.connect(settings.backup_dir / kept[-1])

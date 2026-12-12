@@ -27,15 +27,17 @@ def clean_name(s: str) -> str:
 
 
 def get_person(conn: sqlite3.Connection, person_id: int) -> dict:
-    row = conn.execute(
-        "SELECT id, name, notes FROM people WHERE id = ?", (person_id,)
-    ).fetchone()
+    row = conn.execute("SELECT id, name, notes FROM people WHERE id = ?", (person_id,)).fetchone()
     if not row:
         raise NotFound(f"person {person_id} not found")
     p = dict(row)
     p["aliases"] = [
-        {"id": a["id"], "alias": a["alias"], "is_name": a["alias"].lower() == p["name"].lower(),
-         "uses": a["uses"]}
+        {
+            "id": a["id"],
+            "alias": a["alias"],
+            "is_name": a["alias"].lower() == p["name"].lower(),
+            "uses": a["uses"],
+        }
         for a in conn.execute(
             """SELECT a.id, a.alias,
                       (SELECT count(*) FROM gift_from gf WHERE gf.alias_id = a.id) AS uses
@@ -104,12 +106,16 @@ def suggest(conn: sqlite3.Connection, q: str, limit: int = 8) -> list[dict]:
              WHERE a.alias LIKE :sub ESCAPE '\'
              ORDER BY rank, uses DESC, a.alias COLLATE NOCASE
              LIMIT :limit""",
-        {"q": q, "prefix": e + "%", "word": "% " + e + "%", "sub": "%" + e + "%",
-         "limit": limit},
+        {"q": q, "prefix": e + "%", "word": "% " + e + "%", "sub": "%" + e + "%", "limit": limit},
     ).fetchall()
     return [
-        {"alias_id": r["alias_id"], "alias": r["alias"], "person_id": r["person_id"],
-         "name": r["name"], "exact": r["rank"] == 0}
+        {
+            "alias_id": r["alias_id"],
+            "alias": r["alias"],
+            "person_id": r["person_id"],
+            "name": r["name"],
+            "exact": r["rank"] == 0,
+        }
         for r in rows
     ]
 
@@ -133,8 +139,12 @@ def recent(conn: sqlite3.Connection, side: str, limit: int = 8) -> list[dict]:
                    LEFT JOIN aliases na ON na.person_id = p.id AND na.alias = p.name
                   GROUP BY p.id ORDER BY last DESC LIMIT ?"""
     return [
-        {"alias_id": r["alias_id"], "alias": r["alias"], "person_id": r["person_id"],
-         "name": r["name"]}
+        {
+            "alias_id": r["alias_id"],
+            "alias": r["alias"],
+            "person_id": r["person_id"],
+            "name": r["name"],
+        }
         for r in conn.execute(sql, (limit,))
     ]
 
@@ -170,8 +180,12 @@ def _alias_owner(conn: sqlite3.Connection, alias: str) -> dict | None:
     row = find_alias(conn, alias)
     if not row:
         return None
-    return {"id": row["person_id"], "name": row["name"], "alias": row["alias"],
-            "alias_id": row["alias_id"]}
+    return {
+        "id": row["person_id"],
+        "name": row["name"],
+        "alias": row["alias"],
+        "alias_id": row["alias_id"],
+    }
 
 
 def create_person(conn: sqlite3.Connection, name: str, notes: str = "") -> int:
@@ -185,8 +199,9 @@ def create_person(conn: sqlite3.Connection, name: str, notes: str = "") -> int:
     return cur.lastrowid
 
 
-def update_person(conn: sqlite3.Connection, person_id: int, name: str | None = None,
-                  notes: str | None = None) -> None:
+def update_person(
+    conn: sqlite3.Connection, person_id: int, name: str | None = None, notes: str | None = None
+) -> None:
     current = conn.execute("SELECT name FROM people WHERE id = ?", (person_id,)).fetchone()
     if not current:
         raise NotFound(f"person {person_id} not found")
@@ -216,9 +231,7 @@ def add_alias(conn: sqlite3.Connection, person_id: int, alias: str) -> int:
         if owner["id"] == person_id:
             return owner["alias_id"]
         raise Conflict(f"'{owner['alias']}' already belongs to {owner['name']}", owner)
-    cur = conn.execute(
-        "INSERT INTO aliases (person_id, alias) VALUES (?, ?)", (person_id, alias)
-    )
+    cur = conn.execute("INSERT INTO aliases (person_id, alias) VALUES (?, ?)", (person_id, alias))
     return cur.lastrowid
 
 

@@ -22,8 +22,14 @@ def test_helpers():
     assert parse_event("Easter") == ("Other", "Easter")
     assert split_names("Mom and Dad", r"\s*(?:,|&|\band\b)\s*") == ["Mom", "Dad"]
     cols = guess_columns(["Year", "Occasion", "Gift", "Given by", "Recipient", "Notes"], {})
-    assert cols == {"year": "Year", "event": "Occasion", "item": "Gift", "from": "Given by",
-                    "to": "Recipient", "notes": "Notes"}
+    assert cols == {
+        "year": "Year",
+        "event": "Occasion",
+        "item": "Gift",
+        "from": "Given by",
+        "to": "Recipient",
+        "notes": "Notes",
+    }
 
 
 def test_import_with_merge_prompts(tmp_path, monkeypatch):

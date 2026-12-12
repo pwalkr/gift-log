@@ -22,8 +22,13 @@ def add_gift(conn, item, frm=(), to=(), year=2025, event="Christmas"):
     with db.transaction(conn):
         return gifts_mod.create_gift(
             conn,
-            {"year": year, "event": event, "item": item, "from_names": list(frm),
-             "to_names": list(to)},
+            {
+                "year": year,
+                "event": event,
+                "item": item,
+                "from_names": list(frm),
+                "to_names": list(to),
+            },
             "test",
         )
 
@@ -38,9 +43,8 @@ def test_person_gets_name_alias(conn):
 def test_alias_is_case_insensitive_unique(conn):
     a = add_person(conn, "Margaret", "Nana")
     b = add_person(conn, "Bob")
-    with pytest.raises(P.Conflict) as e:
-        with db.transaction(conn):
-            P.add_alias(conn, b, "NANA")
+    with pytest.raises(P.Conflict) as e, db.transaction(conn):
+        P.add_alias(conn, b, "NANA")
     assert e.value.person["id"] == a
     # re-adding to the same person is a no-op
     with db.transaction(conn):
@@ -49,9 +53,8 @@ def test_alias_is_case_insensitive_unique(conn):
 
 def test_cannot_create_person_named_like_existing_alias(conn):
     add_person(conn, "Margaret", "Nana")
-    with pytest.raises(P.Conflict):
-        with db.transaction(conn):
-            P.create_person(conn, "nana")
+    with pytest.raises(P.Conflict), db.transaction(conn):
+        P.create_person(conn, "nana")
 
 
 def test_db_enforces_alias_uniqueness_even_without_app_checks(conn):
@@ -120,8 +123,12 @@ def test_rename_keeps_old_name_as_alias(conn):
     aliases = {a["alias"] for a in P.get_person(conn, pid)["aliases"]}
     assert aliases == {"Nana", "Margaret"}
     g = search(conn, "puzzle")["results"][0]
-    assert g["from"][0] == {"alias_id": g["from"][0]["alias_id"], "alias": "Nana",
-                            "person_id": pid, "name": "Margaret"}
+    assert g["from"][0] == {
+        "alias_id": g["from"][0]["alias_id"],
+        "alias": "Nana",
+        "person_id": pid,
+        "name": "Margaret",
+    }
 
 
 def test_rename_case_only(conn):
@@ -134,9 +141,8 @@ def test_rename_case_only(conn):
 def test_rename_conflict(conn):
     add_person(conn, "Bob")
     pid = add_person(conn, "Rob")
-    with pytest.raises(P.Conflict):
-        with db.transaction(conn):
-            P.update_person(conn, pid, name="bob")
+    with pytest.raises(P.Conflict), db.transaction(conn):
+        P.update_person(conn, pid, name="bob")
 
 
 def test_delete_alias_moves_gifts_to_name(conn):
@@ -153,9 +159,8 @@ def test_delete_alias_moves_gifts_to_name(conn):
 def test_cannot_delete_name_alias(conn):
     add_person(conn, "Margaret")
     aid = P.find_alias(conn, "Margaret")["alias_id"]
-    with pytest.raises(ValueError):
-        with db.transaction(conn):
-            P.delete_alias(conn, aid)
+    with pytest.raises(ValueError), db.transaction(conn):
+        P.delete_alias(conn, aid)
 
 
 def test_merge(conn):
@@ -184,9 +189,8 @@ def test_delete_person_with_gifts_refused(conn):
     add_person(conn, "Mom")
     add_gift(conn, "Mug", frm=["Mom"])
     pid = P.find_alias(conn, "Mom")["person_id"]
-    with pytest.raises(ValueError):
-        with db.transaction(conn):
-            P.delete_person(conn, pid)
+    with pytest.raises(ValueError), db.transaction(conn):
+        P.delete_person(conn, pid)
 
 
 def test_resolve_name_create_missing(conn):
