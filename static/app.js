@@ -1008,14 +1008,26 @@ const People = {
     $("#btn-add-group").onclick = () => this.addPerson("group");
     $("#btn-backup").onclick = async (e) => {
       e.target.disabled = true;
-      try { const r = await api("/api/backup", { method: "POST", timeout: 60000 }); toast(`Backup saved: ${r.backup}`); }
-      catch (err) { toast(err.message, { warn: true }); }
+      try {
+        const r = await api("/api/backup", { method: "POST", timeout: 60000 });
+        toast("Backup saved");
+        this.showBackups(r);
+      } catch (err) { toast(err.message, { warn: true }); }
       finally { e.target.disabled = false; }
     };
   },
   async load() {
     try { this.list = await api("/api/people"); this.render(); }
     catch (e) { $("#people-list").replaceChildren(h("li", { class: "error" }, e.message)); }
+    api("/api/backups").then((b) => this.showBackups(b)).catch(() => {});
+  },
+  /** "Last nightly backup: … · Last manual backup: …" under the backup button. */
+  showBackups(b) {
+    const when = (list) => list && list.length
+      ? new Date(list[0].created).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
+      : "none yet";
+    $("#backup-info").textContent =
+      `Last nightly backup: ${when(b.auto)} · Last manual backup: ${when(b.manual)} (${(b.manual || []).length} kept)`;
   },
   render() {
     const q = $("#people-filter").value.trim().toLowerCase();

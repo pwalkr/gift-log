@@ -16,6 +16,7 @@ def settings(tmp_path: Path) -> Settings:
         photo_dir=tmp_path / "photos",
         backup_dir=tmp_path / "backups",
         backup_keep=3,
+        backup_keep_manual=2,
         backup_time="off",
     )
 

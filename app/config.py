@@ -12,7 +12,8 @@ class Settings:
     db_path: Path
     photo_dir: Path
     backup_dir: Path
-    backup_keep: int = 30
+    backup_keep: int = 30  # automatic (nightly/startup) backups kept
+    backup_keep_manual: int = 30  # "Back up now" backups kept, in their own pool
     # "HH:MM" in the container's local time (set TZ), or "off" to disable.
     backup_time: str = "03:30"
     # Header set by the reverse proxy (Authentik) holding the signed-in user.
@@ -28,6 +29,7 @@ class Settings:
             photo_dir=Path(os.environ.get("PHOTO_DIR", base / "photos")).resolve(),
             backup_dir=Path(os.environ.get("BACKUP_DIR", base / "backups")).resolve(),
             backup_keep=int(os.environ.get("BACKUP_KEEP", "30")),
+            backup_keep_manual=int(os.environ.get("BACKUP_KEEP_MANUAL", "30")),
             backup_time=os.environ.get("BACKUP_TIME", "03:30").strip(),
             user_header=os.environ.get("USER_HEADER", "X-authentik-username"),
             max_photo_px=int(os.environ.get("MAX_PHOTO_PX", "1600")),

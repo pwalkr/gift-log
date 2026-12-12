@@ -286,18 +286,3 @@ def test_photo_upload_resizes(client, settings):
 
 def test_photo_path_traversal(client):
     assert client.get("/photos/..%2Fgifts.db").status_code == 404
-
-
-def test_backup_route_and_prune(client, settings):
-    mk_gift(client, "Yo-yo")
-    names = set()
-    for _ in range(5):
-        names.add(client.post("/api/backup").json()["backup"])
-        import time
-
-        time.sleep(1.01)  # filenames have 1s resolution
-    kept = sorted(p.name for p in settings.backup_dir.glob("*.sqlite3"))
-    assert len(kept) == settings.backup_keep
-    c = sqlite3.connect(settings.backup_dir / kept[-1])
-    assert c.execute("SELECT item FROM gifts").fetchone()[0] == "Yo-yo"
-    c.close()

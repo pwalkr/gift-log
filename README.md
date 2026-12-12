@@ -41,7 +41,8 @@ scheduler expect a single worker.
 | `DB_PATH`      | `./data/gifts.db` (`/data/gifts.db` in Docker) | SQLite file. Put it on a mounted volume. |
 | `PHOTO_DIR`    | `<DB dir>/photos`          | Where resized photos are stored. |
 | `BACKUP_DIR`   | `<DB dir>/backups`         | Where nightly backups go. |
-| `BACKUP_KEEP`  | `30`                       | How many backups to keep. |
+| `BACKUP_KEEP`  | `30`                       | How many automatic (nightly/startup) backups to keep. |
+| `BACKUP_KEEP_MANUAL` | `30`                 | How many manual (**Back up now**) backups to keep. |
 | `BACKUP_TIME`  | `03:30`                    | Local time (`HH:MM`) for the nightly backup, or `off`. |
 | `TZ`           | `UTC`                      | Container time zone, used for `BACKUP_TIME`. |
 | `USER_HEADER`  | `X-authentik-username`     | Request header holding the signed-in user. Stored as `entered_by`. |
@@ -145,29 +146,43 @@ show what's wrong.
 
 ## Backups and restore
 
-A backup is written at startup if the newest one is more than 24 hours old,
-and then every night at `BACKUP_TIME`. Backups use SQLite's online backup API,
-so they're consistent while the app is running. Only the newest `BACKUP_KEEP`
-are kept.
+Backups use SQLite's online backup API, so they're consistent while the app is
+running. They live in `BACKUP_DIR` (default `data/backups/`), in two pools that
+are pruned separately, so pressing the button many times never pushes out a
+nightly backup:
 
-Back up now, from the **People** tab (**Back up now**) or from the shell:
+| Pool | File name | Written | Kept |
+|---|---|---|---|
+| Automatic | `gifts-YYYYmmdd-HHMMSS.sqlite3` | at startup (if the newest is over 24 h old) and nightly at `BACKUP_TIME` | `BACKUP_KEEP` (30) |
+| Manual | `gifts-manual-YYYYmmdd-HHMMSS.sqlite3` | **People** → **Back up now**, or the command below | `BACKUP_KEEP_MANUAL` (30) |
+
+The People tab shows when the last nightly and manual backups were made. To
+back up from the shell:
 
 ```bash
-docker compose exec giftlog python -m app.backup
+docker compose exec giftlog python -m app.backup          # manual pool
+docker compose exec giftlog python -m app.backup --auto   # automatic pool
 ```
 
-**Photos are not inside the database.** Include `data/photos/` in your normal
-off-machine backups. The simplest approach is to back up the whole `data/`
-directory, which also captures the 30 nightly copies.
+**Photos** are files, not part of the database. Every backup copies any new
+photos into `data/backups/photos/`. Photo file names are never reused, so that
+folder only grows: a deleted or replaced photo can still be recovered.
+
+**Backups are on the same disk as the database.** They protect you from
+mistakes like a bad import or an accidental delete, but not from losing the
+disk or the server. Copy the whole `data/` directory somewhere else on a
+schedule, for example to a NAS or with restic or rsync. Alternatively, mount
+`BACKUP_DIR` from another machine.
 
 **Restore:**
 
 ```bash
 docker compose stop giftlog
-ls data/backups/                                   # pick one
-mv data/gifts.db data/gifts.db.broken              # keep the old one, just in case
-rm -f data/gifts.db-wal data/gifts.db-shm          # stale WAL files must go
+ls -t data/backups/*.sqlite3 | head               # pick one (newest first)
+mv data/gifts.db data/gifts.db.broken             # keep the old one, just in case
+rm -f data/gifts.db-wal data/gifts.db-shm         # stale WAL files must go
 cp data/backups/gifts-20261211-033000.sqlite3 data/gifts.db
+cp -n data/backups/photos/* data/photos/          # bring back any missing photos
 docker compose start giftlog
 ```
 

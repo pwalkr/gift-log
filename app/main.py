@@ -363,11 +363,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/backup")
     def backup():
-        path = backup_mod.backup_now(settings)
-        return {
-            "backup": path.name,
-            "kept": [p.name for p in backup_mod.list_backups(settings.backup_dir)],
-        }
+        """Write a manual backup (its own pool, separate from the nightly ones)."""
+        path = backup_mod.backup_now(settings, "manual")
+        return {"backup": path.name, **backup_mod.describe(settings.backup_dir)}
+
+    @app.get("/api/backups")
+    def list_backups():
+        """Existing backups per pool (auto / manual), newest first."""
+        return backup_mod.describe(settings.backup_dir)
 
     # ---------------------------------------------------------- frontend
 

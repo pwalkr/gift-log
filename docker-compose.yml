@@ -11,7 +11,8 @@ services:
       TZ: America/New_York          # used for the nightly backup time
       DB_PATH: /data/gifts.db
       BACKUP_DIR: /data/backups
-      BACKUP_KEEP: "30"
+      BACKUP_KEEP: "30"            # nightly/startup backups
+      BACKUP_KEEP_MANUAL: "30"     # "Back up now" backups (separate pool)
       BACKUP_TIME: "03:30"
       USER_HEADER: X-authentik-username
     volumes:
