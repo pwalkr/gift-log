@@ -158,7 +158,9 @@ const Ask = {
     this.resolve = null;
     if (r) r(value);
   },
-  open({ title = "", message = "", input = false, value = "", placeholder = "", ok = "OK", danger = false }) {
+  /** Resolves to the text (input), true (OK), "alt" (the optional third button) or null. */
+  open({ title = "", message = "", input = false, value = "", placeholder = "", ok = "OK",
+         danger = false, cancel = "Cancel", alt = null }) {
     this.finish(null);  // only one at a time
     return new Promise((resolve) => {
       this.resolve = resolve;
@@ -176,7 +178,8 @@ const Ask = {
         message ? h("p", {}, message) : null,
         field,
         h("div", { class: "row ask-actions" },
-          h("button", { type: "button", class: "btn secondary", onclick: () => this.finish(null) }, "Cancel"),
+          h("button", { type: "button", class: "btn secondary", onclick: () => this.finish(null) }, cancel),
+          alt ? h("button", { type: "button", class: "btn secondary", onclick: () => this.finish("alt") }, alt) : null,
           h("button", { type: "submit", class: `btn ${danger ? "danger" : "primary"}` }, ok))));
       d.showModal();
       if (field) field.focus();
@@ -780,8 +783,13 @@ const App = {
       try { await uploadPhoto(gift.id, photo); }
       catch (e) { photoNote = " (photo failed — add it from Search)"; }
     }
-    toast(`Saved “${gift.item}”${photoNote}`, {
-      action: "Undo", ms: 6000, warn: !!photoNote,
+    const dup = (gift.possible_duplicates || [])[0];
+    const dupNote = dup
+      ? ` — looks like a duplicate of one ${dup.entered_by || "someone"} added ${
+          new Date(dup.entered_at).toLocaleDateString([], { dateStyle: "medium" })}`
+      : "";
+    toast(`Saved “${gift.item}”${photoNote}${dupNote}`, {
+      action: "Undo", ms: dup ? 10000 : 6000, warn: !!(photoNote || dup),
       onAction: async () => {
         try {
           await api(`/api/gifts/${gift.id}`, { method: "DELETE" });
@@ -847,16 +855,39 @@ const App = {
 
   async saveEdit(payload) {
     const g = this.editing;
+    payload = { ...payload, version: g.version };
     try {
       await api(`/api/gifts/${g.id}`, { method: "PUT", body: payload });
       if (this.photoBlob) await uploadPhoto(g.id, this.photoBlob);
       else if (this.removePhoto && g.photo_url) await api(`/api/gifts/${g.id}/photo`, { method: "DELETE" });
     } catch (e) {
+      if (e.status === 409 && e.data && e.data.conflict === "edit") return this.resolveConflict(e, payload);
       return this.showError(e.retryable ? `${e.message}. Not saved yet — try again.` : e.message);
     }
     toast(`Updated “${payload.item}”`);
     Search.stale = true;
     this.exitEdit();
+  },
+
+  /** Someone else saved this gift while it was open here: let the user choose. */
+  async resolveConflict(e, payload) {
+    const cur = e.data.current;
+    const at = new Date(cur.updated_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const choice = await Ask.open({
+      title: e.message.charAt(0).toUpperCase() + e.message.slice(1),
+      message: `They saved it ${at}. Your changes are not saved yet.`,
+      ok: "Save mine anyway", alt: "Load their version", cancel: "Keep editing",
+    });
+    if (choice === true) {
+      this.editing = { ...this.editing, version: cur.version };
+      return this.saveEdit(payload);
+    }
+    if (choice === "alt") {
+      this.enterEdit(cur);
+      toast("Loaded their version");
+      return;
+    }
+    this.showError(`${e.message}. Not saved — choose “Save” again to decide.`);
   },
 
   async deleteEditing() {

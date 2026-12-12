@@ -61,7 +61,7 @@ def test_migration_upgrades_existing_db(tmp_path):
     conn = db.connect(tmp_path / "g.db")
     db.migrate(conn, v1)
     conn.execute("INSERT INTO people (name) VALUES ('Nana')")
-    assert db.migrate(conn) == [2]
+    assert db.migrate(conn) == [2, 3]
     assert conn.execute("SELECT kind FROM people").fetchone()[0] == "person"
     assert db.migrate(conn) == []
 

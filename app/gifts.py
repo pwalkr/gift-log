@@ -13,6 +13,15 @@ from .search import hydrate
 EVENTS = ("Birthday", "Christmas", "Other")
 
 
+class EditConflict(Exception):
+    """The gift changed since the client loaded it. `.current` is the latest version."""
+
+    def __init__(self, current: dict):
+        who = current.get("updated_by") or current.get("entered_by") or "Someone else"
+        super().__init__(f"{who} changed this gift while you were editing it")
+        self.current = current
+
+
 def get_gift(conn: sqlite3.Connection, gift_id: int) -> dict:
     row = conn.execute("SELECT * FROM gifts WHERE id = ?", (gift_id,)).fetchone()
     if not row:
@@ -86,9 +95,33 @@ def create_gift(conn: sqlite3.Connection, data: dict, entered_by: str | None) ->
     return gift_id
 
 
-def update_gift(conn: sqlite3.Connection, gift_id: int, data: dict) -> None:
-    if not conn.execute("SELECT 1 FROM gifts WHERE id = ?", (gift_id,)).fetchone():
+def check_version(conn: sqlite3.Connection, gift_id: int, expected: int | None) -> None:
+    """Raise NotFound, or EditConflict if `expected` is given and stale."""
+    row = conn.execute("SELECT version FROM gifts WHERE id = ?", (gift_id,)).fetchone()
+    if not row:
         raise people_mod.NotFound(f"gift {gift_id} not found")
+    if expected is not None and row[0] != expected:
+        raise EditConflict(get_gift(conn, gift_id))
+
+
+def touch(conn: sqlite3.Connection, gift_id: int, user: str | None) -> None:
+    """Record a change: bump version, updated_at and updated_by."""
+    conn.execute(
+        "UPDATE gifts SET version = version + 1, updated_at = ?, updated_by = ? WHERE id = ?",
+        (utcnow(), user, gift_id),
+    )
+
+
+def update_gift(
+    conn: sqlite3.Connection,
+    gift_id: int,
+    data: dict,
+    user: str | None = None,
+    expected_version: int | None = None,
+) -> None:
+    """Replace a gift's fields. Caller holds a transaction (BEGIN IMMEDIATE), so the
+    version check and the write can't interleave with another edit."""
+    check_version(conn, gift_id, expected_version)
     from_ids, to_ids = _resolve_parties(conn, data)
     conn.execute(
         """UPDATE gifts SET year = ?, event = ?, event_note = ?, item = ?, notes = ?,
@@ -104,6 +137,35 @@ def update_gift(conn: sqlite3.Connection, gift_id: int, data: dict) -> None:
         ),
     )
     _write_parties(conn, gift_id, from_ids, to_ids)
+    touch(conn, gift_id, user)
+
+
+def possible_duplicates(conn: sqlite3.Connection, gift_id: int) -> list[dict]:
+    """Other gifts that look like the same present: same year and event, same item
+    (ignoring case and spacing) and at least one shared recipient (or both have none)."""
+    g = get_gift(conn, gift_id)
+    to_ids = {t["person_id"] for t in g["to"]}
+    key = " ".join(g["item"].lower().split())
+    rows = conn.execute(
+        """SELECT * FROM gifts WHERE id != ? AND year = ? AND event = ?
+             AND lower(trim(item)) = ?""",
+        (gift_id, g["year"], g["event"], key),
+    ).fetchall()
+    out = []
+    for other in hydrate(conn, rows):
+        other_to = {t["person_id"] for t in other["to"]}
+        if " ".join(other["item"].lower().split()) != key:
+            continue
+        if (to_ids & other_to) or (not to_ids and not other_to):
+            out.append(
+                {
+                    "id": other["id"],
+                    "item": other["item"],
+                    "entered_by": other["entered_by"],
+                    "entered_at": other["entered_at"],
+                }
+            )
+    return out
 
 
 def delete_gift(conn: sqlite3.Connection, gift_id: int) -> str | None:

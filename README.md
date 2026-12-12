@@ -144,6 +144,22 @@ appears, and it uploads automatically when the connection returns. Tap the
 badge to retry, edit or discard. Validation errors keep the form filled in and
 show what's wrong.
 
+## Several people at once
+
+Any number of people can use the app at the same time; each new gift is
+recorded with who added it (`entered_by`).
+
+- **Editing the same gift:** if someone else saves a gift while you have it
+  open, your save is refused instead of silently overwriting theirs. You'll see
+  who changed it and when, and can **Load their version** or **Save mine
+  anyway**. (Each gift has a `version` that goes up with every change;
+  `updated_by` records who made the latest one.)
+- **Logging the same present twice:** a new gift with the same item, year,
+  occasion and recipient as an existing one is still saved, but the
+  confirmation says it looks like a duplicate and offers **Undo**.
+- **Adding the same new person at the same moment:** one person is created and
+  the other phone picks them automatically.
+
 ## Backups and restore
 
 Backups use SQLite's online backup API, so they're consistent while the app is
@@ -229,8 +245,8 @@ MCP server. Interactive docs are at `/docs`.
 | Method & path | What |
 |---|---|
 | `GET /api/gifts?q=…&limit=…&include_members=…` | search (same syntax as the app); returns `{parsed, total, results}`. Each result has `via_groups`; `parsed.groups` lists matched groups |
-| `POST /api/gifts` | create; see below |
-| `GET/PUT/DELETE /api/gifts/{id}` | read / replace / delete |
+| `POST /api/gifts` | create; see below. The response includes `possible_duplicates` |
+| `GET/PUT/DELETE /api/gifts/{id}` | read / replace / delete. Send the gift's `version` with a PUT to get a `409` (with the current gift) if someone changed it in between |
 | `POST/DELETE /api/gifts/{id}/photo` | upload (multipart `file`) or remove a photo |
 | `GET /api/people`, `POST /api/people` `{name, kind?, member_ids?}` | list / create people or groups (`kind`: `person` or `group`) |
 | `GET/PATCH/DELETE /api/people/{id}` | read / rename, edit notes or convert `kind` / delete (only if they have no gifts) |

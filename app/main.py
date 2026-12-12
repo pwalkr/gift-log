@@ -49,6 +49,9 @@ class GiftIn(BaseModel):
     create_missing: bool = False
     # Idempotency key: re-POSTing the same client_id returns the existing gift.
     client_id: str | None = Field(None, max_length=64)
+    # PUT only: the `version` you loaded. If the gift changed since, the update
+    # is refused with 409 and the current gift. Omit it to overwrite regardless.
+    version: int | None = None
 
     @field_validator("item")
     @classmethod
@@ -135,6 +138,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(people_mod.NotFound)
     async def _nf(_req, exc):
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    @app.exception_handler(gifts_mod.EditConflict)
+    async def _edit_conflict(_req, exc):
+        return JSONResponse(
+            {"detail": str(exc), "conflict": "edit", "current": exc.current}, status_code=409
+        )
 
     @app.exception_handler(people_mod.Conflict)
     async def _conflict(_req, exc):
@@ -272,18 +281,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         gift_id = gifts_mod.create_gift(
                             conn, body.model_dump(), current_user(request)
                         )
-                        return gifts_mod.get_gift(conn, gift_id)
+                        gift = gifts_mod.get_gift(conn, gift_id)
+                        # Saved regardless; the client may warn and offer Undo.
+                        gift["possible_duplicates"] = gifts_mod.possible_duplicates(conn, gift_id)
+                        return gift
             except people_mod.NotFound as e:
                 raise HTTPException(422, str(e)) from e
         response.status_code = 200  # idempotent replay
         return gifts_mod.get_gift(conn, existing)
 
     @app.put("/api/gifts/{gift_id}")
-    def update_gift(gift_id: int, body: GiftIn, conn=Depends(get_conn)):
+    def update_gift(gift_id: int, body: GiftIn, request: Request, conn=Depends(get_conn)):
         gifts_mod.get_gift(conn, gift_id)  # 404 if missing
         try:
             with db.transaction(conn):
-                gifts_mod.update_gift(conn, gift_id, body.model_dump())
+                gifts_mod.update_gift(
+                    conn, gift_id, body.model_dump(), current_user(request), body.version
+                )
         except people_mod.NotFound as e:
             raise HTTPException(422, str(e)) from e
         return gifts_mod.get_gift(conn, gift_id)
@@ -301,7 +315,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             (settings.photo_dir / name).unlink(missing_ok=True)
 
     @app.post("/api/gifts/{gift_id}/photo")
-    def upload_photo(gift_id: int, file: UploadFile = File(...), conn=Depends(get_conn)):
+    def upload_photo(
+        gift_id: int, request: Request, file: UploadFile = File(...), conn=Depends(get_conn)
+    ):
         from PIL import Image, ImageOps, UnidentifiedImageError
 
         old = gifts_mod.get_gift(conn, gift_id)["photo_path"]
@@ -320,21 +336,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         img.save(tmp, "JPEG", quality=82, optimize=True)
         tmp.replace(settings.photo_dir / name)
         with db.transaction(conn):
-            conn.execute(
-                "UPDATE gifts SET photo_path = ?, updated_at = ? WHERE id = ?",
-                (name, db.utcnow(), gift_id),
-            )
+            conn.execute("UPDATE gifts SET photo_path = ? WHERE id = ?", (name, gift_id))
+            gifts_mod.touch(conn, gift_id, current_user(request))
         _remove_photo(old)
         return gifts_mod.get_gift(conn, gift_id)
 
     @app.delete("/api/gifts/{gift_id}/photo")
-    def delete_photo(gift_id: int, conn=Depends(get_conn)):
+    def delete_photo(gift_id: int, request: Request, conn=Depends(get_conn)):
         old = gifts_mod.get_gift(conn, gift_id)["photo_path"]
         with db.transaction(conn):
-            conn.execute(
-                "UPDATE gifts SET photo_path = NULL, updated_at = ? WHERE id = ?",
-                (db.utcnow(), gift_id),
-            )
+            conn.execute("UPDATE gifts SET photo_path = NULL WHERE id = ?", (gift_id,))
+            gifts_mod.touch(conn, gift_id, current_user(request))
         _remove_photo(old)
         return gifts_mod.get_gift(conn, gift_id)
 
