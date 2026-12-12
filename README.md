@@ -12,7 +12,7 @@ Stack: FastAPI + SQLite (WAL, FTS5) in one container, with a plain-JS PWA fronte
 
 ---
 
-## Quick start (Docker)
+## Quick start (Docker Compose)
 
 ```bash
 mkdir -p data    # the container runs as uid 1000; make sure it can write here
@@ -28,11 +28,63 @@ The app listens on `127.0.0.1:8000`. Point your reverse proxy at it (see
 data/
   gifts.db            SQLite database (plus -wal/-shm files while running)
   photos/             resized gift photos
-  backups/            nightly copies: gifts-YYYYmmdd-HHMMSS.sqlite3
+  backups/            gifts-*.sqlite3 (nightly) and gifts-manual-*.sqlite3, plus photos/
 ```
 
 Run it as **one** process (the default). SQLite and the built-in backup
 scheduler expect a single worker.
+
+## Build and run the image
+
+These steps don't depend on any particular registry or host.
+
+**Build** from the repository root. Dependencies are pinned in
+`requirements.txt`, so a rebuild of the same commit gets the same packages.
+
+```bash
+docker build -t gift-log:$(git describe --tags --always) .
+```
+
+**Run.** The container needs one writable volume at `/data`:
+
+```bash
+docker run -d --name gift-log --restart unless-stopped \
+  -p 127.0.0.1:8000:8000 \
+  -v /srv/gift-log:/data \
+  -e TZ=America/New_York \
+  gift-log:<tag>
+```
+
+- Put it behind your authenticating reverse proxy and **don't publish the port
+  anywhere else**: the app trusts the `USER_HEADER` it receives (see below).
+- The volume must be writable by uid 1000.
+- The container has a health check (`GET /api/health`) that `docker ps` shows.
+
+**Publish** to a registry of your choice by tagging and pushing:
+
+```bash
+docker tag gift-log:<tag> <registry>/gift-log:<tag>
+docker push <registry>/gift-log:<tag>
+```
+
+If the server's CPU architecture differs from the build machine (for example,
+building on x86 for an ARM box), build for the target with
+`docker buildx build --platform linux/arm64 …`.
+
+**Move existing data** to a new server. Copy a backup snapshot, not the live
+`gifts.db`, which may have uncommitted changes in its `-wal` file:
+
+```bash
+python -m app.backup                                   # or "Back up now" in the app
+cp data/backups/gifts-manual-<newest>.sqlite3 /srv/gift-log/gifts.db
+cp -r data/photos /srv/gift-log/photos
+chown -R 1000:1000 /srv/gift-log
+```
+
+**Upgrade.** Take a backup, then start the new image on the same volume.
+Database migrations run automatically at startup and are recorded in
+`schema_version`. To go back to an older image after a migration, also
+restore the backup taken before the upgrade.
 
 ## Configuration
 
