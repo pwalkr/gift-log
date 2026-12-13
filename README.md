@@ -200,14 +200,15 @@ The app needs HTTPS, which your proxy provides, to be installable.
 
 ## Using it
 
-**Pages and links.** `/` is a home page with big buttons for the three
-pages, and each page has its own address you can bookmark or share:
+**Pages and links.** `/` is a home page with big buttons for the pages,
+and each page has its own address you can bookmark or share:
 
 | Address | Page |
 |---|---|
 | `/add` | Add a gift |
 | `/search` | Search; `/search?q=from nana 2025` opens with that search filled in |
 | `/people` | People, export and backups |
+| `/activity` | Recent additions, edits and removals |
 
 The bottom bar switches between pages (it's hidden on the home page, whose
 buttons do the same), the title goes back home, and the phone's Back button
@@ -248,6 +249,21 @@ itself, not split between its members.
   group, and convert a person to a group or back. Converting keeps all gifts.
   A group can't contain another group, so a person who becomes a group leaves
   their groups, and a group that becomes a person loses its member list.
+
+**Activity.** The Activity page lists recent changes, newest first, grouped by
+day:
+- who added, edited or removed which gift, and what an edit changed (for
+  example *Item: "Kite" → "Big kite" · To: +Emma*)
+- photo changes, and changes to people (added, renamed, aliases, group
+  members, merges, removals)
+
+A batch of additions or removals by one person, such as an import or a pile
+of presents entered in one go, shows as a single row that expands. Tap an
+entry to open the gift or person. Removed gifts are still described, but can't
+be opened.
+
+Gifts that existed before the activity log was added show up as "added" at
+the time they were entered. Removals from before then weren't recorded.
 
 **People list order.** The People tab lists the people you exchange gifts
 with most, and most recently, first. Each gift counts less the older it is: it
@@ -392,6 +408,7 @@ MCP server. Interactive docs are at `/docs`.
 | `POST /api/people/{id}/merge` `{source_id}` | merge `source_id` into `id` (both must be people, or both groups) |
 | `GET /api/people/suggest?q=` / `GET /api/people/recent?side=from\|to` | typeahead / recent |
 | `GET /api/export.csv`, `POST /api/backup`, `GET /api/backups` | CSV export / write a manual backup / list both backup pools |
+| `GET /api/activity?limit=&before=` | recent changes, newest first; page with `before` = `next_before`. Each entry has `user`, `entity` (gift/person), `action`, a `data` snapshot, and `exists` |
 | `GET /api/health`, `GET /api/meta` | schema version / signed-in user, defaults and past occasions for the form |
 
 Create a gift by name. `create_missing` adds unknown people instead of

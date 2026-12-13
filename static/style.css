@@ -279,3 +279,26 @@ dialog.ask::backdrop { background: rgb(0 0 0 / .5); }
 .home-btn svg { width: 40px; height: 40px; flex: none; color: var(--accent); }
 .home-btn strong { display: block; font-size: 1.25rem; }
 .home-btn small { display: block; color: var(--muted); font-size: .92rem; margin-top: 2px; }
+
+/* ------------------------------------------------------------ activity */
+.page-title { font-size: 1.25rem; margin: 12px 0 2px; }
+.act-day { font-size: .85rem; font-weight: 650; color: var(--muted); margin: 18px 2px 6px;
+  text-transform: uppercase; letter-spacing: .04em; }
+.act-list { display: grid; gap: 6px; }
+.act-row {
+  display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px 12px; min-height: var(--tap); color: var(--text);
+}
+.act-row:disabled { opacity: .7; }
+.act-row:not(:disabled):active { background: var(--surface-2); }
+.act-icon {
+  flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: .95rem;
+}
+.act-icon.delete { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
+.act-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.act-sub { color: var(--muted); font-size: .88rem; margin-top: 2px; overflow-wrap: anywhere; }
+.act-time { color: var(--muted); font-size: .8rem; white-space: nowrap; margin-left: 4px; }
+.act-run { margin-left: 18px; display: grid; gap: 6px; }
+#activity-more { margin-top: 12px; }

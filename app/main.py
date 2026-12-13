@@ -19,8 +19,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+from . import activity, db
 from . import backup as backup_mod
-from . import db
 from . import gifts as gifts_mod
 from . import people as people_mod
 from . import search as search_mod
@@ -218,10 +218,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         return people_mod.recent(conn, side, limit)
 
+    # People changes are logged here (gift changes are logged in gifts.py).
+    def person_snap(conn, pid: int) -> dict:
+        return activity.person_snapshot(people_mod.get_person(conn, pid))
+
+    def log_person(conn, request, action, pid, **extra) -> None:
+        data = {"person": person_snap(conn, pid), **extra}
+        activity.log(conn, current_user(request), "person", action, person_id=pid, data=data)
+
     @app.post("/api/people", status_code=201)
-    def create_person(body: PersonIn, conn=Depends(get_conn)):
+    def create_person(body: PersonIn, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
             pid = people_mod.create_person(conn, body.name, body.notes, body.kind, body.member_ids)
+            log_person(conn, request, "add", pid)
         return people_mod.get_person(conn, pid)
 
     @app.get("/api/people/{person_id}")
@@ -229,44 +238,78 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return people_mod.get_person(conn, person_id)
 
     @app.patch("/api/people/{person_id}")
-    def patch_person(person_id: int, body: PersonPatch, conn=Depends(get_conn)):
+    def patch_person(person_id: int, body: PersonPatch, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
+            before = people_mod.get_person(conn, person_id)
             people_mod.update_person(conn, person_id, body.name, body.notes, body.kind)
+            after = people_mod.get_person(conn, person_id)
+            if after["name"] != before["name"]:
+                log_person(conn, request, "rename", person_id, old=before["name"])
+            if after["kind"] != before["kind"]:
+                log_person(conn, request, "kind", person_id, old=before["kind"])
+            if after["notes"] != before["notes"]:
+                log_person(conn, request, "notes", person_id)
         return people_mod.get_person(conn, person_id)
 
     @app.post("/api/people/{group_id}/members", status_code=201)
-    def add_member(group_id: int, body: MemberIn, conn=Depends(get_conn)):
+    def add_member(group_id: int, body: MemberIn, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
+            was = {m["id"] for m in people_mod.get_person(conn, group_id)["members"]}
             people_mod.add_member(conn, group_id, body.person_id)
+            if body.person_id not in was:
+                member = people_mod.get_person(conn, body.person_id)["name"]
+                log_person(conn, request, "member_add", group_id, member=member)
         return people_mod.get_person(conn, group_id)
 
     @app.delete("/api/people/{group_id}/members/{person_id}")
-    def remove_member(group_id: int, person_id: int, conn=Depends(get_conn)):
+    def remove_member(group_id: int, person_id: int, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
+            was = {m["id"]: m["name"] for m in people_mod.get_person(conn, group_id)["members"]}
             people_mod.remove_member(conn, group_id, person_id)
+            if person_id in was:
+                log_person(conn, request, "member_remove", group_id, member=was[person_id])
         return people_mod.get_person(conn, group_id)
 
     @app.delete("/api/people/{person_id}", status_code=204)
-    def delete_person(person_id: int, conn=Depends(get_conn)):
+    def delete_person(person_id: int, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
+            snap = person_snap(conn, person_id)
             people_mod.delete_person(conn, person_id)
+            activity.log(
+                conn,
+                current_user(request),
+                "person",
+                "delete",
+                person_id=person_id,
+                data={"person": snap},
+            )
 
     @app.post("/api/people/{person_id}/aliases", status_code=201)
-    def add_alias(person_id: int, body: AliasIn, conn=Depends(get_conn)):
+    def add_alias(person_id: int, body: AliasIn, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
+            had = people_mod.find_alias(conn, body.alias)
             people_mod.add_alias(conn, person_id, body.alias)
+            if not had:
+                alias = people_mod.clean_name(body.alias)
+                log_person(conn, request, "alias_add", person_id, alias=alias)
         return people_mod.get_person(conn, person_id)
 
     @app.delete("/api/aliases/{alias_id}", status_code=204)
-    def delete_alias(alias_id: int, conn=Depends(get_conn)):
+    def delete_alias(alias_id: int, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
+            row = conn.execute(
+                "SELECT alias, person_id FROM aliases WHERE id = ?", (alias_id,)
+            ).fetchone()
             people_mod.delete_alias(conn, alias_id)
+            log_person(conn, request, "alias_remove", row["person_id"], alias=row["alias"])
 
     @app.post("/api/people/{person_id}/merge")
-    def merge(person_id: int, body: MergeIn, conn=Depends(get_conn)):
+    def merge(person_id: int, body: MergeIn, request: Request, conn=Depends(get_conn)):
         """Merge person `source_id` into `person_id`."""
         with db.transaction(conn):
+            source = person_snap(conn, body.source_id)
             people_mod.merge_people(conn, person_id, body.source_id)
+            log_person(conn, request, "merge", person_id, source=source, source_id=body.source_id)
         return people_mod.get_person(conn, person_id)
 
     # ---------------------------------------------------------- gifts
@@ -319,9 +362,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return gifts_mod.get_gift(conn, gift_id)
 
     @app.delete("/api/gifts/{gift_id}", status_code=204)
-    def delete_gift(gift_id: int, conn=Depends(get_conn)):
+    def delete_gift(gift_id: int, request: Request, conn=Depends(get_conn)):
         with db.transaction(conn):
-            photo = gifts_mod.delete_gift(conn, gift_id)
+            photo = gifts_mod.delete_gift(conn, gift_id, current_user(request))
         _remove_photo(photo)
 
     # ---------------------------------------------------------- photos
@@ -354,6 +397,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with db.transaction(conn):
             conn.execute("UPDATE gifts SET photo_path = ? WHERE id = ?", (name, gift_id))
             gifts_mod.touch(conn, gift_id, current_user(request))
+            gifts_mod.log_photo(conn, gift_id, current_user(request), added=True)
         _remove_photo(old)
         return gifts_mod.get_gift(conn, gift_id)
 
@@ -363,6 +407,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with db.transaction(conn):
             conn.execute("UPDATE gifts SET photo_path = NULL WHERE id = ?", (gift_id,))
             gifts_mod.touch(conn, gift_id, current_user(request))
+            gifts_mod.log_photo(conn, gift_id, current_user(request), added=False)
         _remove_photo(old)
         return gifts_mod.get_gift(conn, gift_id)
 
@@ -376,6 +421,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="image/jpeg",
             headers={"Cache-Control": "public, max-age=31536000, immutable"},
         )
+
+    # ---------------------------------------------------------- activity
+
+    @app.get("/api/activity")
+    def get_activity(
+        limit: int = Query(50, ge=1, le=500),
+        before: int | None = Query(None, description="id from `next_before` of the last page"),
+        conn=Depends(get_conn),
+    ):
+        """Recent additions, edits and removals, newest first."""
+        return activity.recent(conn, limit, before)
 
     # ---------------------------------------------------------- data safety
 
@@ -412,7 +468,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # The page is a single-page app: "/" is the home screen and each page has
     # its own URL so it can be linked, bookmarked or used as a PWA shortcut.
-    PAGES = ("/", "/add", "/search", "/people")
+    PAGES = ("/", "/add", "/search", "/people", "/activity")
 
     def index():
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})

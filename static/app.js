@@ -665,7 +665,7 @@ function watchKeyboard() {
 
 // Each page has its own URL ("/" is the home screen). The server serves the
 // same index.html for all of them; see PAGES in app/main.py.
-const PAGES = ["home", "add", "search", "people"];
+const PAGES = ["home", "add", "search", "people", "activity"];
 const pathFor = (page) => (page === "home" ? "/" : `/${page}`);
 const pageFromPath = (path) => {
   const name = path.replace(/^\/+|\/+$/g, "") || "home";
@@ -700,6 +700,7 @@ const App = {
     this.bindForm();
     Search.init();
     People.init();
+    Activity.init();
 
     watchKeyboard();
 
@@ -762,6 +763,7 @@ const App = {
     if (name === "add" && !this.editing && focus) $("#item").focus({ preventScroll: true });
     if (name === "search") { Search.run(); if (focus) $("#q").focus({ preventScroll: true }); }
     if (name === "people") People.load();
+    if (name === "activity") Activity.load();
   },
 
   /* ---------------- year / event */
@@ -987,7 +989,10 @@ const App = {
 
   /* ---------------- edit mode */
   enterEdit(g) {
-    if (!this.editing) this.draft = this.formState();
+    if (!this.editing) {
+      this.draft = this.formState();
+      this.returnTo = ["activity", "people"].includes(this.page) ? this.page : "search";
+    }
     this.editing = g;
     this.tab("add");
     this.resetForm(true);
@@ -1015,7 +1020,8 @@ const App = {
     this.resetForm(true);
     if (this.draft) this.setFormState(this.draft);
     this.draft = null;
-    if (toSearch) this.tab("search", { focus: false });
+    if (toSearch) this.tab(this.returnTo || "search", { focus: false });
+    this.returnTo = null;
   },
 
   /** Load an un-uploaded outbox entry back into the form. */
@@ -1207,6 +1213,177 @@ function card(g) {
       g.notes ? h("div", { class: "notes" }, g.notes) : null),
     g.photo_url ? h("img", { src: g.photo_url, alt: "", loading: "lazy" }) : null);
 }
+
+/* ================================================================ activity */
+
+const Activity = {
+  items: [],
+  next: null,
+  expanded: new Set(),  // ids of collapsed runs the user opened
+  VERB: {
+    add: "added", edit: "edited", delete: "removed",
+    photo_add: "added a photo to", photo_remove: "removed the photo from",
+  },
+  FIELD: { item: "Item", year: "Year", event: "Event", event_note: "Occasion", notes: "Notes", from: "From", to: "To" },
+
+  init() {
+    $("#activity-more").addEventListener("click", () => this.load(true));
+  },
+
+  async load(more = false) {
+    const btn = $("#activity-more");
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/activity?limit=100${more && this.next ? `&before=${this.next}` : ""}`);
+      this.items = more ? [...this.items, ...res.items] : res.items;
+      this.next = res.next_before;
+      $("#activity-error").hidden = true;
+      this.render();
+    } catch (e) {
+      $("#activity-error").textContent = e.message;
+      $("#activity-error").hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  },
+
+  who: (a) => a.user || "Someone",
+  dayKey: (iso) => new Date(iso).toDateString(),
+  dayLabel(iso) {
+    const d = new Date(iso), today = new Date(), y = new Date();
+    y.setDate(today.getDate() - 1);
+    if (d.toDateString() === today.toDateString()) return "Today";
+    if (d.toDateString() === y.toDateString()) return "Yesterday";
+    return d.toLocaleDateString([], { weekday: "short", year: "numeric", month: "short", day: "numeric" });
+  },
+  time: (iso) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+
+  occasion(g) {
+    return `${g.event === "Other" ? (g.event_note || "Other") : g.event} ${g.year}`;
+  },
+
+  /** [main line nodes, sub line text] for one entry. */
+  describe(a) {
+    const d = a.data || {};
+    if (a.entity === "gift") {
+      const g = d.gift || {};
+      const main = [`${this.who(a)} ${this.VERB[a.action] || a.action} `, h("strong", {}, g.item || "a gift")];
+      let sub;
+      if (a.action === "edit") {
+        const ch = d.changes || [];
+        sub = ch.length
+          ? ch.map((c) => {
+              const label = this.FIELD[c.field] || c.field;
+              if (c.added || c.removed) {
+                return `${label}: ${[...(c.added || []).map((x) => `+${x}`), ...(c.removed || []).map((x) => `−${x}`)].join(" ")}`;
+              }
+              if (c.field === "notes") return "Notes changed";
+              return `${label}: “${c.from ?? ""}” → “${c.to ?? ""}”`;
+            }).join(" · ")
+          : "Details weren’t recorded for this edit";
+      } else {
+        const bits = [];
+        if ((g.from || []).length) bits.push(`from ${g.from.join(", ")}`);
+        if ((g.to || []).length) bits.push(`to ${g.to.join(", ")}`);
+        bits.push(this.occasion(g));
+        sub = bits.join(" · ");
+      }
+      return [main, sub];
+    }
+    const p = d.person || {};
+    const name = h("strong", {}, p.name || "someone");
+    const who = this.who(a);
+    const kindWord = p.kind === "group" ? "group" : "person";
+    switch (a.action) {
+      case "add": return [[`${who} added ${kindWord} `, name], null];
+      case "rename": return [[`${who} renamed “${d.old}” to `, name], "The old name is kept as an alias"];
+      case "kind": return [[`${who} made `, name, ` a ${kindWord}`], null];
+      case "notes": return [[`${who} edited notes for `, name], null];
+      case "delete": return [[`${who} removed ${kindWord} `, name], null];
+      case "merge": return [[`${who} merged “${(d.source || {}).name}” into `, name], "Its gifts and aliases moved over"];
+      case "alias_add": return [[`${who} added alias “${d.alias}” to `, name], null];
+      case "alias_remove": return [[`${who} removed alias “${d.alias}” from `, name], null];
+      case "member_add": return [[`${who} added ${d.member} to `, name], null];
+      case "member_remove": return [[`${who} removed ${d.member} from `, name], null];
+      default: return [[`${who} changed `, name], a.action];
+    }
+  },
+
+  icon(a) {
+    const glyph = a.entity === "person" ? "👤"
+      : { add: "+", edit: "✎", delete: "×", photo_add: "📷", photo_remove: "📷" }[a.action] || "•";
+    return h("span", { class: `act-icon${a.action === "delete" ? " delete" : ""}`, "aria-hidden": "true" }, glyph);
+  },
+
+  async open(a) {
+    try {
+      if (a.entity === "gift") App.enterEdit(await api(`/api/gifts/${a.gift_id}`));
+      else { App.tab("people", { focus: false }); People.open(a.person_id); }
+    } catch (e) {
+      toast(e.status === 404 ? "That’s been removed since" : e.message, { warn: true });
+    }
+  },
+
+  row(a) {
+    const [main, sub] = this.describe(a);
+    const gone = !a.exists;
+    return h("button", {
+      type: "button", class: "act-row", disabled: gone || null,
+      title: gone ? "No longer exists" : null, onclick: () => this.open(a),
+    },
+      this.icon(a),
+      h("span", { class: "act-main" }, ...[main].flat(), sub ? h("div", { class: "act-sub" }, sub) : null,
+        gone && a.action !== "delete" ? h("div", { class: "act-sub" }, "(since removed)") : null),
+      h("span", { class: "act-time" }, this.time(a.at)));
+  },
+
+  /** Consecutive gift adds/removals by one person close together (an import,
+   *  or a pile of presents entered in one go) collapse into one row. */
+  runs(items) {
+    const out = [];
+    for (const a of items) {
+      const last = out[out.length - 1];
+      const same = last && last.length && a.entity === "gift" && ["add", "delete"].includes(a.action) &&
+        last[0].entity === "gift" && last[0].action === a.action && last[0].user === a.user &&
+        this.dayKey(last[0].at) === this.dayKey(a.at) &&
+        Math.abs(new Date(last[last.length - 1].at) - new Date(a.at)) <= 15 * 60 * 1000;
+      if (same) last.push(a); else out.push([a]);
+    }
+    return out;
+  },
+
+  render() {
+    const list = $("#activity-list");
+    if (!this.items.length) {
+      list.replaceChildren(h("p", { class: "empty" }, "Nothing yet. Changes show up here as they happen."));
+      $("#activity-more").hidden = true;
+      return;
+    }
+    const nodes = [];
+    let day = null;
+    for (const run of this.runs(this.items)) {
+      const first = run[0];
+      if (this.dayKey(first.at) !== day) {
+        day = this.dayKey(first.at);
+        nodes.push(h("h3", { class: "act-day" }, this.dayLabel(first.at)));
+      }
+      if (run.length < 4) { nodes.push(...run.map((a) => this.row(a))); continue; }
+      const open = this.expanded.has(first.id);
+      const verb = first.action === "add" ? "added" : "removed";
+      nodes.push(h("button", {
+        type: "button", class: "act-row", "aria-expanded": String(open),
+        onclick: () => { open ? this.expanded.delete(first.id) : this.expanded.add(first.id); this.render(); },
+      },
+        h("span", { class: `act-icon${first.action === "delete" ? " delete" : ""}`, "aria-hidden": "true" }, run.length > 99 ? "99+" : String(run.length)),
+        h("span", { class: "act-main" }, `${this.who(first)} ${verb} `, h("strong", {}, `${run.length} gifts`),
+          h("div", { class: "act-sub" }, open ? "Tap to collapse" : `${run.slice(0, 3).map((a) => (a.data.gift || {}).item).join(", ")}, … · tap to show all`)),
+        h("span", { class: "act-time" }, this.time(first.at))));
+      if (open) nodes.push(h("div", { class: "act-run" }, ...run.map((a) => this.row(a))));
+    }
+    list.replaceChildren(h("div", { class: "act-list" }, ...nodes));
+    $("#activity-more").hidden = !this.next;
+  },
+};
 
 /* ================================================================ people */
 

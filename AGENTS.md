@@ -60,13 +60,14 @@ app/people.py      people, groups + aliases: lookup, typeahead, rename, aliases,
 app/search.py      parse_query() (pure) + search() (SQL) + hydrate()
 app/gifts.py       gift create/update/delete, version check (EditConflict),
                    possible duplicates, CSV export
+app/activity.py    activity log: snapshots, edit diffs, log(), recent()
 app/backup.py      online backup in two pools (auto/manual) + photo mirror +
                    prune + nightly scheduler; `python -m app.backup [--auto]`
 app/config.py      Settings from env vars
 static/            index.html, app.js, style.css, sw.js, manifest: plain JS PWA, no build
 scripts/           import_csv.py (one-time Google Sheet import), make_icons.py
 tests/             test_parser, test_people, test_groups, test_conflicts,
-                   test_backup, test_api, test_import (+ conftest)
+                   test_backup, test_activity, test_api, test_import (+ conftest)
 ```
 
 ### Data model
@@ -87,6 +88,15 @@ tests/             test_parser, test_people, test_groups, test_conflicts,
   matches their groups (results get `via_groups` tags). A matched group
   matches its members only with `include_members`. Merges require both sides
   to be the same kind.
+- `activity` (migration 004) has one row per change, with a JSON snapshot in
+  `data`, so removed things can still be described. `gift_id`/`person_id`
+  are deliberately not foreign keys.
+  - Gift changes are logged inside `gifts.py` (`create_gift`, `update_gift`
+    with a field diff and skipped when nothing changed, `delete_gift`,
+    `log_photo`), so the API, scripts and the importer are all covered.
+  - People changes are logged by the routes in `main.py` (`log_person`).
+  - **Any new code path that changes a gift or person must log activity in
+    the same transaction**, and get a test in `tests/test_activity.py`.
 - `gifts_fts` is an external-content FTS5 table over `item` and `notes`,
   synced by triggers. Any new text column you want searchable needs a
   migration that changes the table and its triggers.
@@ -156,8 +166,10 @@ directly.
     `"none"` from `popstate`.
   - Page links are `<a href data-tab>`, intercepted by one delegated click
     handler.
-  - To add a page, add it to both `PAGES` lists and add a
-    `<section id="tab-…">`.
+  - To add a page, add it to both `PAGES` lists, add a
+    `<section id="tab-…">` and a home-screen button, and load it in
+    `App.tab()`. Editing a gift from a page returns to that page
+    (`App.returnTo`).
 - Make all network calls through `api()`. It classifies failures (network,
   timeout, auth, server, client), and `ApiError.retryable` decides whether a
   new gift goes to the `Outbox`.
@@ -257,7 +269,9 @@ Things that went wrong or nearly did while building this. Each is a rule now.
 - One writer, ever: a single replica, stop-first updates. On NFS, locking
   must work (no `nolock`).
 - SQLite's math functions (`power()`, …) are a compile-time option. Do maths
-  in Python.
+  in Python. JSON functions are built in (3.38+; the image has 3.46). In
+  `json_object()`, wrap a subquery that returns JSON in `json(...)`, or it's
+  stored as a string.
 - The image runs Python 3.13 and local dev may be newer. After changing
   `requirements.txt`, check `pip check` inside the built image.
 

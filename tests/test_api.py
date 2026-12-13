@@ -39,7 +39,7 @@ def mk_gift(client, item, from_ids=(), to_ids=(), year=2025, event="Christmas", 
 
 def test_health_and_migrations(client, settings):
     r = client.get("/api/health")
-    assert r.json() == {"ok": True, "schema_version": 3}
+    assert r.json() == {"ok": True, "schema_version": 4}
     c = sqlite3.connect(settings.db_path)
     assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     c.close()
@@ -51,7 +51,7 @@ def test_migrations_idempotent(settings):
     create_app(settings)
     create_app(settings)
     c = sqlite3.connect(settings.db_path)
-    assert c.execute("SELECT count(*) FROM schema_version").fetchone()[0] == 3
+    assert c.execute("SELECT count(*) FROM schema_version").fetchone()[0] == 4
 
 
 def test_entered_by_from_authentik_header(client):

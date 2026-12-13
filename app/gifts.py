@@ -6,6 +6,7 @@ import csv
 import io
 import sqlite3
 
+from . import activity
 from . import people as people_mod
 from .db import utcnow
 from .search import hydrate
@@ -92,6 +93,14 @@ def create_gift(conn: sqlite3.Connection, data: dict, entered_by: str | None) ->
     )
     gift_id = cur.lastrowid
     _write_parties(conn, gift_id, from_ids, to_ids)
+    activity.log(
+        conn,
+        entered_by,
+        "gift",
+        "add",
+        gift_id=gift_id,
+        data={"gift": activity.gift_snapshot(get_gift(conn, gift_id))},
+    )
     return gift_id
 
 
@@ -122,6 +131,7 @@ def update_gift(
     """Replace a gift's fields. Caller holds a transaction (BEGIN IMMEDIATE), so the
     version check and the write can't interleave with another edit."""
     check_version(conn, gift_id, expected_version)
+    before = activity.gift_snapshot(get_gift(conn, gift_id))
     from_ids, to_ids = _resolve_parties(conn, data)
     conn.execute(
         """UPDATE gifts SET year = ?, event = ?, event_note = ?, item = ?, notes = ?,
@@ -138,6 +148,17 @@ def update_gift(
     )
     _write_parties(conn, gift_id, from_ids, to_ids)
     touch(conn, gift_id, user)
+    after = activity.gift_snapshot(get_gift(conn, gift_id))
+    changes = activity.diff(before, after)
+    if changes:  # saving without changing anything isn't worth a line in the log
+        activity.log(
+            conn,
+            user,
+            "gift",
+            "edit",
+            gift_id=gift_id,
+            data={"gift": after, "changes": changes},
+        )
 
 
 def possible_duplicates(conn: sqlite3.Connection, gift_id: int) -> list[dict]:
@@ -168,13 +189,26 @@ def possible_duplicates(conn: sqlite3.Connection, gift_id: int) -> list[dict]:
     return out
 
 
-def delete_gift(conn: sqlite3.Connection, gift_id: int) -> str | None:
+def delete_gift(conn: sqlite3.Connection, gift_id: int, user: str | None = None) -> str | None:
     """Delete a gift; returns its photo filename (caller removes the file)."""
     row = conn.execute("SELECT photo_path FROM gifts WHERE id = ?", (gift_id,)).fetchone()
     if not row:
         raise people_mod.NotFound(f"gift {gift_id} not found")
+    snapshot = activity.gift_snapshot(get_gift(conn, gift_id))
     conn.execute("DELETE FROM gifts WHERE id = ?", (gift_id,))
+    activity.log(conn, user, "gift", "delete", gift_id=gift_id, data={"gift": snapshot})
     return row[0]
+
+
+def log_photo(conn: sqlite3.Connection, gift_id: int, user: str | None, added: bool) -> None:
+    activity.log(
+        conn,
+        user,
+        "gift",
+        "photo_add" if added else "photo_remove",
+        gift_id=gift_id,
+        data={"gift": activity.gift_snapshot(get_gift(conn, gift_id))},
+    )
 
 
 CSV_COLUMNS = [
