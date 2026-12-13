@@ -1,6 +1,7 @@
-# Example: Gift Log behind Authentik (or any reverse proxy that sets the
-# X-authentik-username header). Don't publish the port to the internet:
-# anything that can reach the container directly can claim to be any user.
+# Example: Gift Log behind a sign-in proxy (Authentik, oauth2-proxy, Authelia,
+# ...) that passes the signed-in user in a header; set USER_HEADER to its name.
+# Don't publish the port to the internet: anything that can reach the container
+# directly can claim to be any user.
 services:
   giftlog:
     build: .
@@ -14,7 +15,7 @@ services:
       BACKUP_KEEP: "30"            # nightly/startup backups
       BACKUP_KEEP_MANUAL: "30"     # "Back up now" backups (separate pool)
       BACKUP_TIME: "03:30"
-      USER_HEADER: X-authentik-username
+      USER_HEADER: X-authentik-username   # your proxy's user header
     volumes:
       - ./data:/data
     # Only reachable from the host (for the proxy); or drop this and put the

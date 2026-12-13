@@ -534,7 +534,7 @@ function uploadPhoto(giftId, blob) {
 
 /* ================================================================ sign-in */
 
-/** The auth proxy (Authentik) session can expire while the app stays open.
+/** The sign-in proxy's session (Authentik, oauth2-proxy, ...) can expire while the app stays open.
  *  When that happens, a full page load goes through the proxy and normally
  *  comes straight back signed in. API calls can't do that themselves, so:
  *  save what's on screen, reload, and restore it afterwards. Entries waiting

@@ -248,7 +248,7 @@ Things that went wrong or nearly did while building this. Each is a rule now.
   entries upload afterwards). Don't remove that option.
   - To test it, put the app behind a fake proxy that redirects to a
     *different origin*, and only signs back in on a real page load
-    (`Sec-Fetch-Mode: navigate`), like Authentik. Otherwise the test passes
+    (`Sec-Fetch-Mode: navigate`), like real SSO proxies. Otherwise the test passes
     for the wrong reason.
 - Without `Cache-Control`, browsers reuse stale `app.js`/`style.css`. If a UI
   change doesn't show up after reload, suspect caching before your code.

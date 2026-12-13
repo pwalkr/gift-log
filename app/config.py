@@ -16,7 +16,8 @@ class Settings:
     backup_keep_manual: int = 30  # "Back up now" backups kept, in their own pool
     # "HH:MM" in the container's local time (set TZ), or "off" to disable.
     backup_time: str = "03:30"
-    # Header set by the reverse proxy (Authentik) holding the signed-in user.
+    # Header in which the sign-in proxy (Authentik, oauth2-proxy, Authelia, ...)
+    # passes the signed-in user. The default suits Authentik.
     user_header: str = "X-authentik-username"
     max_photo_px: int = 1600
 

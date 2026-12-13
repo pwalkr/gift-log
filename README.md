@@ -22,7 +22,7 @@ docker compose up -d --build
 (If your own uid isn't 1000, run `sudo chown 1000:1000 data`.)
 
 The app listens on `127.0.0.1:8000`. Point your reverse proxy at it (see
-[Authentik](#authentik--reverse-proxy) below). Data is stored in `./data`:
+[Sign-in proxy](#sign-in-proxy-sso) below). Data is stored in `./data`:
 
 ```
 data/
@@ -113,44 +113,79 @@ restore the backup taken before the upgrade.
 | `BACKUP_KEEP_MANUAL` | `30`                 | How many manual (**Back up now**) backups to keep. |
 | `BACKUP_TIME`  | `03:30`                    | Local time (`HH:MM`) for the nightly backup, or `off`. |
 | `TZ`           | `UTC`                      | Container time zone, used for `BACKUP_TIME`. |
-| `USER_HEADER`  | `X-authentik-username`     | Request header holding the signed-in user. Stored as `entered_by`. |
+| `USER_HEADER`  | `X-authentik-username`     | Request header in which your sign-in proxy passes the signed-in user (see [Sign-in proxy](#sign-in-proxy-sso)). Stored as `entered_by`. |
 | `MAX_PHOTO_PX` | `1600`                     | Longest side of stored photos. |
 
 Schema migrations (`app/migrations/NNN_name.sql`) run automatically at
 startup. Each one is applied once and recorded in the `schema_version` table.
 
-## Authentik / reverse proxy
+## Sign-in proxy (SSO)
 
-The app has no login of its own. Put it behind an Authentik **Proxy Provider**
-(forward-auth or the embedded outpost). Authentik adds `X-authentik-username`
-to each request, and the app saves that value as `entered_by` on new gifts.
+The app has no login of its own. Put it behind a reverse proxy that handles
+sign-in (forward auth or an auth proxy), for example Authentik, oauth2-proxy,
+Authelia, Pomerium, Keycloak behind Traefik ForwardAuth, nginx `auth_request`,
+Caddy `forward_auth`, Cloudflare Access or Tailscale Serve.
 
-1. Create a Proxy Provider and an Application for `https://gifts.example.com`.
-   Bind it to the users or group who should have access.
-2. Optional but recommended: under **Unauthenticated Paths**, add
+The app needs four things from it:
+
+1. **Every request is authenticated**, apart from the paths in step 3.
+2. **The proxy passes the signed-in user in a request header.** Set
+   `USER_HEADER` to that header's name; the value is saved as `entered_by` /
+   `updated_by`. The default is `X-authentik-username`. Common headers (check
+   your provider's docs, since several depend on its settings):
+
+   | Provider | Typical `USER_HEADER` |
+   |---|---|
+   | Authentik | `X-authentik-username` |
+   | oauth2-proxy | `X-Forwarded-User` / `X-Forwarded-Email`, or `X-Auth-Request-User` with nginx `auth_request` |
+   | Authelia | `Remote-User` |
+   | Cloudflare Access | `Cf-Access-Authenticated-User-Email` |
+   | Tailscale Serve | `Tailscale-User-Login` |
+
+   Some send a username and some an email. If you switch providers, new
+   entries show the new form; existing entries keep what was recorded.
+3. **Optional but recommended: let two paths skip sign-in.**
    ```
    ^/manifest\.webmanifest$
    ^/icons/.*
    ```
-   Android fetches these when installing the app, sometimes without your
-   session cookie. They hold no personal data. (The page already requests the
-   manifest with credentials. This is a belt-and-braces fallback.)
-3. Never expose port 8000 directly. Anyone who can reach the container can
-   send any `X-authentik-username`. The compose file binds to `127.0.0.1`
-   only. Alternatively, drop `ports:` and attach the container to your proxy's
-   Docker network.
+   Android fetches these when installing or updating the app, sometimes
+   without your session cookie. If that daily manifest check fails, Chrome can
+   wait up to 30 days before checking again. The files hold no personal data.
+   Your provider will have its own name for this setting: Authentik's
+   "Unauthenticated Paths", oauth2-proxy's `--skip-auth-route`, an Authelia
+   `bypass` rule, a Cloudflare Access "Bypass" policy, and so on.
+4. **Nothing else can reach the app.** The app believes whatever user header
+   it receives, so anyone who can reach port 8000 without going through the
+   proxy can claim to be anyone. The compose file binds to `127.0.0.1` only;
+   alternatively, drop `ports:` and attach the container only to the proxy's
+   network. The proxy must also overwrite (not pass through) a copy of the
+   header sent by the client. The providers above do.
 
 **Session expiry.** The installed app can stay open for days, longer than the
-proxy session. When the session runs out:
-- If you aren't in the middle of typing, the app reloads itself through
-  Authentik. With a valid Authentik login, that comes straight back signed in.
+proxy's session. When it runs out, the proxy redirects requests to its login
+page (or answers 401), and the app treats that as "signed out", not as a
+network error:
+- If you aren't in the middle of typing, the app reloads itself through the
+  proxy. While your login with the identity provider is still valid, that
+  comes straight back signed in.
 - If you are typing, the header shows **Signed out** with a **Sign in** button.
 - Either way, the form is kept, and gifts saved in the meantime wait in the
   on-phone outbox and upload afterwards.
 
-To make this rarer, raise the proxy provider's **Token validity**, and keep the
-Authentik login itself long-lived, for example with "Stay signed in" on the
-login stage. Then renewing is silent instead of asking for a password.
+To make this rarer, lengthen the proxy's session (cookie or token lifetime)
+and keep the identity provider's own login long-lived ("remember me" / "stay
+signed in"). Then renewing is silent instead of asking for a password.
+
+### Example: Authentik
+
+1. Create a **Proxy Provider** (forward auth, single application or domain
+   level, or the embedded outpost) and an **Application** for
+   `https://gifts.example.com`. Bind it to the people who should have access.
+2. Add the two paths above under **Unauthenticated Paths**.
+3. Keep `USER_HEADER` at its default, `X-authentik-username`.
+4. Session length: the provider's **Token validity**, and "Stay signed in" on
+   the login stage.
 
 ## Add to Home screen (Android, Chrome)
 
@@ -374,20 +409,23 @@ curl -X POST https://gifts.example.com/api/gifts \
 `event_note` such as "Easter". You can pass `from_alias_ids` / `to_person_ids`
 instead of names.
 
-**Scripts and agents** go through the proxy like everyone else. In Authentik,
-create a service account (for example `giftlog-agent`), give it access to the
-application, and create an **app password** for it. The proxy accepts that as
-HTTP Basic auth, which requires "Intercept header authentication" on the
-provider (the default):
+**Scripts and agents** go through the sign-in proxy like everyone else, using
+whatever non-interactive credentials your provider offers for a service
+account. Changes then show that account as `entered_by` / `updated_by`.
+Examples:
 
-```bash
-curl -u "giftlog-agent:$APP_PASSWORD" https://gifts.example.com/api/gifts?q=lego
-```
+- **Authentik:** a service account with an **app password**, sent as HTTP
+  Basic auth. This needs "Intercept header authentication" on the proxy
+  provider, which is on by default:
+  `curl -u "giftlog-agent:$APP_PASSWORD" https://gifts.example.com/api/gifts?q=lego`
+- **oauth2-proxy:** a bearer token (JWT) from your identity provider, with
+  `--skip-jwt-bearer-tokens` enabled.
+- **Cloudflare Access:** a service token, sent in the `CF-Access-Client-Id` and
+  `CF-Access-Client-Secret` headers.
 
-Changes made this way show `entered_by` / `updated_by` as the service account.
-Don't call the container directly with a hand-written `X-authentik-username`:
-that header is the app's only notion of identity, so anything that can reach
-port 8000 can pretend to be anyone.
+Don't call the container directly with a hand-written user header. That
+header is the app's only notion of identity, so anything that can reach port
+8000 without the proxy can pretend to be anyone.
 
 ## Development
 
