@@ -148,6 +148,16 @@ directly.
 - Don't infer "the keyboard is open" from focus. `watchKeyboard()` hides the
   tab bar only when a text field is focused *and* the viewport has shrunk.
   Focus fields from script with `{ preventScroll: true }`.
+- Pages have URLs: `/` (home), `/add`, `/search` (`?q=` kept in sync) and
+  `/people`. The server serves the same `index.html` for each (`PAGES` in
+  `app/main.py`); the client maps the path with `pageFromPath()`.
+  - Switch pages with `App.tab(name, { nav })`: `"push"` when the user
+    navigates, `"replace"` (the default) for moves the app makes itself,
+    `"none"` from `popstate`.
+  - Page links are `<a href data-tab>`, intercepted by one delegated click
+    handler.
+  - To add a page, add it to both `PAGES` lists and add a
+    `<section id="tab-…">`.
 - Make all network calls through `api()`. It classifies failures (network,
   timeout, auth, server, client), and `ApiError.retryable` decides whether a
   new gift goes to the `Outbox`.

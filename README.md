@@ -149,12 +149,26 @@ on-phone outbox (see below) and the app tells you to reload to sign in again.
 2. Tap **⋮** → **Add to Home screen** → **Install** (on some versions it's
    called **Install app**).
 3. Open **Gift Log** from the home screen. It runs full-screen like a normal
-   app. Long-press the icon for the **Add a gift** and **Search gifts**
-   shortcuts.
+   app and opens on its home page. Long-press the icon for the **Add a gift**,
+   **Search gifts** and **People** shortcuts.
 
 The app needs HTTPS, which your proxy provides, to be installable.
 
 ## Using it
+
+**Pages and links.** `/` is a home page with big buttons for the three
+pages, and each page has its own address you can bookmark or share:
+
+| Address | Page |
+|---|---|
+| `/add` | Add a gift |
+| `/search` | Search; `/search?q=from nana 2025` opens with that search filled in |
+| `/people` | People, export and backups |
+
+The bottom bar switches between pages (it's hidden on the home page, whose
+buttons do the same), the title goes back home, and the phone's Back button
+moves between pages you visited. (Old `/?tab=add` links
+still work.)
 
 **Event and year defaults.** In December and January, Event defaults to
 Christmas. Otherwise it defaults to the event you used last. Year defaults to

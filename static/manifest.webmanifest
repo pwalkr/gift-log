@@ -3,7 +3,7 @@
   "short_name": "Gifts",
   "description": "Who gave what, when.",
   "id": "/",
-  "start_url": "/?source=pwa",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
@@ -15,7 +15,8 @@
     { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Add a gift", "short_name": "Add", "url": "/?tab=add" },
-    { "name": "Search gifts", "short_name": "Search", "url": "/?tab=search" }
+    { "name": "Add a gift", "short_name": "Add", "url": "/add" },
+    { "name": "Search gifts", "short_name": "Search", "url": "/search" },
+    { "name": "People", "short_name": "People", "url": "/people" }
   ]
 }

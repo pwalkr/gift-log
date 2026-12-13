@@ -296,3 +296,22 @@ def test_app_files_must_be_revalidated(client):
         assert r.headers["cache-control"] == "no-cache", path
     etag = client.get("/app.js").headers["etag"]
     assert client.get("/app.js", headers={"If-None-Match": etag}).status_code == 304
+
+
+def test_pages_have_their_own_urls(client):
+    """/, /add, /search and /people all serve the app; other paths are 404."""
+    home = client.get("/")
+    for path in ("/", "/add", "/search", "/people", "/search?q=lego"):
+        r = client.get(path)
+        assert r.status_code == 200, path
+        assert r.headers["content-type"].startswith("text/html"), path
+        assert r.headers["cache-control"] == "no-cache", path
+        assert r.text == home.text, path
+    assert client.get("/nope").status_code == 404
+    assert client.get("/api/nope").status_code == 404
+
+
+def test_manifest_points_at_page_urls(client):
+    m = client.get("/manifest.webmanifest").json()
+    assert m["start_url"] == "/"
+    assert [s["url"] for s in m["shortcuts"]] == ["/add", "/search", "/people"]

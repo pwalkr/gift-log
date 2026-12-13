@@ -135,12 +135,15 @@ const Dialog = {
   },
 };
 window.addEventListener("popstate", () => {
-  // Back closes the small ask/confirm box first, then the sheet under it.
+  // Back closes the small ask/confirm box first, then the sheet under it,
+  // and otherwise goes to the page in the URL.
   if ($("#ask").open) {
     Ask.finish(null);
     if ($("#dlg").open) history.pushState({ sheet: true }, "");
-  } else {
+  } else if ($("#dlg").open) {
     Dialog.close();
+  } else {
+    App.route({ nav: "none" });
   }
 });
 $("#dlg").addEventListener("cancel", (e) => { e.preventDefault(); Dialog.close(); });
@@ -572,6 +575,27 @@ function watchKeyboard() {
   else window.addEventListener("orientationchange", reset);
 }
 
+/* ================================================================ pages */
+
+// Each page has its own URL ("/" is the home screen). The server serves the
+// same index.html for all of them; see PAGES in app/main.py.
+const PAGES = ["home", "add", "search", "people"];
+const pathFor = (page) => (page === "home" ? "/" : `/${page}`);
+const pageFromPath = (path) => {
+  const name = path.replace(/^\/+|\/+$/g, "") || "home";
+  return PAGES.includes(name) ? name : "home";
+};
+
+// Links to pages (tab bar, home buttons, title) navigate inside the app. A
+// modified click (new tab/window) is left to the browser.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-tab]");
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  Search.setBack(null);  // a fresh start, like tapping the tab bar
+  App.tab(a.dataset.tab, { nav: "push" });
+});
+
 /* ================================================================ app */
 
 const App = {
@@ -590,17 +614,10 @@ const App = {
     this.bindForm();
     Search.init();
     People.init();
-    // Tapping the tab bar is a fresh start, so drop any "Back to <person>" link.
-    // (Editing a gift from the results and returning keeps it.)
-    $$("#tabbar button").forEach((b) => b.addEventListener("click", () => {
-      Search.setBack(null);
-      this.tab(b.dataset.tab);
-    }));
 
     watchKeyboard();
 
-    const params = new URLSearchParams(location.search);
-    this.tab(params.get("tab") || "add");
+    this.route({ nav: "replace" });
 
     this.setEvent(this.defaultEvent());
     Outbox.renderBadge();
@@ -621,13 +638,40 @@ const App = {
     setupServiceWorker();
   },
 
-  /** Switch tabs. `focus: false` skips focusing the text field, e.g. when
-   *  arriving with a prefilled search, so a phone keyboard doesn't cover results. */
-  tab(name, { focus = true } = {}) {
-    if (!["add", "search", "people"].includes(name)) name = "add";
-    for (const t of ["add", "search", "people"]) $(`#tab-${t}`).hidden = t !== name;
-    $$("#tabbar button").forEach((b) => b.toggleAttribute("aria-current", b.dataset.tab === name));
-    $$("#tabbar button").forEach((b) => { if (b.dataset.tab === name) b.setAttribute("aria-current", "page"); });
+  /** Show the page named in the URL. Old links like "/?tab=add" still work,
+   *  and "/search?q=lego" fills in the search. */
+  route({ nav = "none" } = {}) {
+    const params = new URLSearchParams(location.search);
+    let page = pageFromPath(location.pathname);
+    if (page === "home" && PAGES.includes(params.get("tab"))) page = params.get("tab");
+    if (page === "search" && params.has("q")) $("#q").value = params.get("q");
+    this.tab(page, { nav, focus: page !== "search" || !params.has("q") });
+  },
+
+  /** Switch pages.
+   *  - `focus: false` skips focusing the text field, e.g. when arriving with a
+   *    prefilled search, so a phone keyboard doesn't cover the results.
+   *  - `nav`: "push" adds a history entry (the user navigated), "replace" (the
+   *    default, for moves the app makes itself) updates the current one, and
+   *    "none" leaves the URL alone (Back/Forward already changed it). */
+  tab(name, { focus = true, nav = "replace" } = {}) {
+    if (!PAGES.includes(name)) name = "home";
+    this.page = name;
+    for (const t of PAGES) $(`#tab-${t}`).hidden = t !== name;
+    // The home page's big buttons do the tab bar's job, so it's hidden there.
+    document.body.classList.toggle("on-home", name === "home");
+    $$("#tabbar [data-tab]").forEach((b) => {
+      if (b.dataset.tab === name) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    if (nav !== "none") {
+      const q = name === "search" ? Search.query() : "";
+      const url = pathFor(name) + (q ? `?q=${encodeURIComponent(q)}` : "");
+      if (location.pathname + location.search !== url) {
+        if (nav === "push") history.pushState({ page: name }, "", url);
+        else history.replaceState({ ...(history.state || {}), page: name }, "", url);
+      }
+    }
     $("#main").scrollTop = 0;
     // preventScroll: keep the top of the tab (year/event row) in view.
     if (name === "add" && !this.editing && focus) $("#item").focus({ preventScroll: true });
@@ -1014,6 +1058,10 @@ const Search = {
       const res = await api(`/api/gifts?q=${encodeURIComponent(q)}&limit=100&include_members=${this.includeMembers}`,
         { signal: ctrl.signal });
       this.lastQ = key;
+      if (App.page === "search") {
+        const url = q ? `/search?q=${encodeURIComponent(q)}` : "/search";
+        if (location.pathname + location.search !== url) history.replaceState(history.state, "", url);
+      }
       this.stale = false;
       $("#search-error").hidden = true;
       this.render(res, q);

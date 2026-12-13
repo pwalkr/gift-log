@@ -410,9 +410,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache"},
         )
 
-    @app.get("/", include_in_schema=False)
+    # The page is a single-page app: "/" is the home screen and each page has
+    # its own URL so it can be linked, bookmarked or used as a PWA shortcut.
+    PAGES = ("/", "/add", "/search", "/people")
+
     def index():
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    for page in PAGES:
+        app.add_api_route(page, index, methods=["GET"], include_in_schema=False)
 
     app.mount("/", AppFiles(directory=STATIC_DIR), name="static")
     return app
