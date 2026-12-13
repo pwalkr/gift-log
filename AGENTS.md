@@ -9,7 +9,7 @@ deployment, environment variables, backup/restore and the API reference, read
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 
-.venv/bin/pytest                       # all tests (temp SQLite DBs, ~6 s)
+.venv/bin/pytest                       # all tests (temp SQLite DBs, ~2 s)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/ruff format . && .venv/bin/ruff check --fix .   # auto-fix
 
@@ -52,17 +52,21 @@ inside it. Commit as `build(deps): …`.
 
 ```
 app/main.py        FastAPI app factory: routes, request models, error mapping,
-                   static files, backup scheduler (lifespan)
+                   static files (AppFiles: Cache-Control no-cache), backup scheduler
 app/db.py          connect() / transaction() / migrate() / like_escape()
 app/migrations/    NNN_name.sql, applied at startup, tracked in schema_version
-app/people.py      people + aliases: lookup, typeahead, rename, alias add/remove, merge
+app/people.py      people, groups + aliases: lookup, typeahead, rename, aliases,
+                   members, kind conversion, merge, frequency/recency ranking
 app/search.py      parse_query() (pure) + search() (SQL) + hydrate()
-app/gifts.py       gift create/update/delete, CSV export
-app/backup.py      online backup + prune + nightly scheduler; `python -m app.backup`
+app/gifts.py       gift create/update/delete, version check (EditConflict),
+                   possible duplicates, CSV export
+app/backup.py      online backup in two pools (auto/manual) + photo mirror +
+                   prune + nightly scheduler; `python -m app.backup [--auto]`
 app/config.py      Settings from env vars
 static/            index.html, app.js, style.css, sw.js, manifest: plain JS PWA, no build
 scripts/           import_csv.py (one-time Google Sheet import), make_icons.py
-tests/             test_parser, test_people, test_groups, test_api, test_import (+ conftest)
+tests/             test_parser, test_people, test_groups, test_conflicts,
+                   test_backup, test_api, test_import (+ conftest)
 ```
 
 ### Data model
@@ -89,14 +93,26 @@ tests/             test_parser, test_people, test_groups, test_api, test_import 
 - `gifts.client_id` is an idempotency key. Re-POSTing the same one returns
   the existing gift with a 200. The frontend outbox and the CSV importer both
   depend on this.
+- `gifts.version` goes up on every change, including photo upload and
+  removal, through `gifts.touch()`. `updated_by` records who made the last
+  change (migration 003). A PUT that sends a stale `version` gets
+  `EditConflict` → 409 with the current gift. The check and the write share
+  one `BEGIN IMMEDIATE`, so two simultaneous saves can't both win. Any new
+  code path that changes a gift must call `touch()`.
 
 ### Layering
 
 Routes in `main.py` stay thin. They validate with Pydantic, open a
 `db.transaction(conn)`, and call functions in `people.py`, `gifts.py` or
-`search.py`. Domain functions raise `NotFound`, `Conflict` (409, carries the
-existing `person`) or `ValueError` (400). They never raise `HTTPException`,
-because the importer and the tests call them directly.
+`search.py`. Domain functions raise:
+
+- `NotFound` (404)
+- `Conflict` (409, carries the existing `person`)
+- `gifts.EditConflict` (409, carries the `current` gift)
+- `ValueError` (400)
+
+They never raise `HTTPException`, because the importer and the tests call them
+directly.
 
 ## Code conventions
 
@@ -125,6 +141,13 @@ because the importer and the tests call them directly.
   - no horizontal scroll
   - light and dark mode through the CSS variables in `:root` and
     `prefers-color-scheme`
+- Never use `window.prompt()`, `confirm()`, `alert()` or `<datalist>`. Some
+  embedded browsers don't support them (prompt() throws) or draw popups you
+  can't tap. Use `askText()` / `askConfirm()` / `Ask.open()` for dialogs, and
+  in-app chips for suggestions.
+- Don't infer "the keyboard is open" from focus. `watchKeyboard()` hides the
+  tab bar only when a text field is focused *and* the viewport has shrunk.
+  Focus fields from script with `{ preventScroll: true }`.
 - Make all network calls through `api()`. It classifies failures (network,
   timeout, auth, server, client), and `ApiError.retryable` decides whether a
   new gift goes to the `Outbox`.
@@ -137,6 +160,8 @@ because the importer and the tests call them directly.
   test offline behaviour, use the HTTPS deployment.
 - When you change the files listed in `SHELL` in `sw.js`, or need clients to
   pick up new assets, bump `CACHE` there. Never cache `/api/` or `/photos/`.
+  Static files are served with `Cache-Control: no-cache` (`AppFiles`). Keep
+  it that way, or upgrades can pair a new page with an old script.
 
 ## Testing
 
@@ -150,8 +175,11 @@ because the importer and the tests call them directly.
   - the importer goes in `tests/test_import.py`
 - Tests must never touch `./data` or a real database. Use the `settings`,
   `conn` and `client` fixtures, which live in `tmp_path`.
-- For UI changes, also run the dev server and check the flow at 390×844.
-  Tests don't cover the frontend.
+- Adding a migration changes the expected schema version. Update
+  `test_health_and_migrations` and `test_migrations_idempotent` in
+  `test_api.py`, and the `migrate()` result asserted in `test_groups.py`.
+- For UI changes, also run the dev server and check the flow at 390×844, on
+  a **throwaway database** with made-up data. Tests don't cover the frontend.
 
 ## Private data (hard rule)
 
@@ -167,6 +195,58 @@ only structure: the header names, row counts, and which columns were
 detected. Never quote rows. Use made-up names in tests, fixtures, examples and
 commit messages. Before committing, check `git status` for anything under
 `import/` or `data/`.
+
+## Lessons learned
+
+Things that went wrong or nearly did while building this. Each is a rule now.
+
+**Privacy**
+- Never point a dev server, screenshots or browser checks at the real
+  database. A screenshot of the People tab showed real names. For UI checks,
+  start a server on a throwaway `DB_PATH` with made-up data, and check real
+  data with scripts that print counts only.
+- Made-up names means *all* names: test usernames, fixtures, examples and
+  commit messages. Real family first names once slipped into
+  `test_conflicts.py` and had to be rewritten out of unpushed history. Before
+  any push, grep the outgoing history: `git log -p origin/<branch>..HEAD`.
+- Keep the registry, server and hostnames of the real deployment out of the
+  repo. README examples use placeholders.
+
+**Real data**
+- A `--reload` dev server on the real `DB_PATH` applies new migrations to the
+  real database the moment the code changes. Take a backup first, or don't
+  run it against real data while changing schema.
+- Copy a backup snapshot (`python -m app.backup`), never the live `gifts.db`,
+  which can have uncommitted pages in its `-wal` file.
+- Imports and other bulk data changes: back up, use stable `client_id`s so a
+  re-run is a no-op, run everything in one transaction, check that each name
+  resolves before writing, and verify with counts afterwards.
+
+**Browsers and testing**
+- The desktop app's embedded browser is not a phone. It doesn't support
+  `prompt()`, its `<datalist>` popup isn't clickable, a service worker there
+  couldn't reach the dev server (hence no service worker on dev hosts), and
+  while the pane is hidden it doesn't fire focus/blur or resize events. If an
+  event-driven check fails there, dispatch the event yourself to test the
+  logic, and leave the final check to a real phone.
+- Without `Cache-Control`, browsers reuse stale `app.js`/`style.css`. If a UI
+  change doesn't show up after reload, suspect caching before your code.
+
+**SQLite and deployment**
+- One writer, ever: a single replica, stop-first updates. On NFS, locking
+  must work (no `nolock`).
+- SQLite's math functions (`power()`, …) are a compile-time option. Do maths
+  in Python.
+- The image runs Python 3.13 and local dev may be newer. After changing
+  `requirements.txt`, check `pip check` inside the built image.
+
+**Editing files with scripts**
+- Use exact-match replacements that assert the expected count, and fix the
+  count rather than loosening the check. That caught several wrong
+  assumptions here before anything was written.
+- `sed` replacements whose text contains the delimiter (`#`, `/`) fail half
+  way through a `&&` chain. Prefer Python for multi-line or punctuation-heavy
+  edits.
 
 ## Commits
 
@@ -186,6 +266,13 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) with a scope:
 - Add `!` after the scope, plus a `BREAKING CHANGE:` footer, for
   incompatible API or schema changes.
 - Keep each commit to one logical change, with tests and lint passing.
+- Fixes found while testing a feature that hasn't been merged yet get folded
+  into that feature's commit before merge (with the message updated), not
+  left as separate `fix` commits. Check that every rewritten commit still
+  passes the tests, and that the final tree is identical. Rewriting pushed
+  history needs the owner's OK and `--force-with-lease`.
+- Commit when work is done. Pushing (git or images) always needs the owner's
+  OK.
 
 Examples:
 

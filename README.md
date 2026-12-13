@@ -6,7 +6,7 @@ It's built for a phone: big buttons, little typing, quick search.
 - **Add**: year and event are filled in for you; type the item, tap who it's from and who it's to, save. *Save & add another* keeps Year, Event and To filled, so a pile of presents for one kid goes quickly. Each save shows an **Undo** toast.
 - **Search**: one box with live results: `lego`, `dino`, `nana`, `nana 2025`, `from mom last year`, `christmas 2024`, `to emma bday`. Tap a card to edit or delete it.
 - **People**: rename people, add or remove aliases ("Nana" = "Grandma Smith"), merge duplicates, and set up groups ("The Smiths").
-- **Data safety**: nightly SQLite backups (the last 30 are kept), CSV export, and an on-phone outbox so a flaky network never loses an entry.
+- **Data safety**: nightly and on-demand SQLite backups (30 of each kept, photos mirrored), CSV export, and an on-phone outbox so a flaky network never loses an entry.
 
 Stack: FastAPI + SQLite (WAL, FTS5) in one container, with a plain-JS PWA frontend and no build step.
 
@@ -75,11 +75,27 @@ building on x86 for an ARM box), build for the target with
 `gifts.db`, which may have uncommitted changes in its `-wal` file:
 
 ```bash
-python -m app.backup                                   # or "Back up now" in the app
+# Make a fresh snapshot: tap "Back up now" in the app, or run one of
+DB_PATH=./data/gifts.db .venv/bin/python -m app.backup   # from a checkout
+docker exec <container> python -m app.backup             # in a running container
 cp data/backups/gifts-manual-<newest>.sqlite3 /srv/gift-log/gifts.db
 cp -r data/photos /srv/gift-log/photos
 chown -R 1000:1000 /srv/gift-log
 ```
+
+**Docker Swarm or network storage.** The database is a single SQLite file,
+so only one container may ever use it at a time:
+
+- Run exactly one replica, with `update_config` and `rollback_config` set to
+  `order: stop-first`. Never use start-first, global mode or scaling.
+- If `/data` is on NFS, use NFSv4 with a `hard` mount and working file locking
+  (no `nolock`). If the share can't lock reliably, keep `DB_PATH` on a local
+  volume instead, pin the service to that node, and put `BACKUP_DIR` (and
+  optionally `PHOTO_DIR`) on the share.
+- Attach the service only to the proxy's overlay network, and don't publish
+  port 8000.
+- If the root filesystem is read-only, mount a tmpfs at `/tmp`: photo uploads
+  can spool there.
 
 **Upgrade.** Take a backup, then start the new image on the same volume.
 Database migrations run automatically at startup and are recorded in
@@ -92,7 +108,7 @@ restore the backup taken before the upgrade.
 |----------------|----------------------------|---------|
 | `DB_PATH`      | `./data/gifts.db` (`/data/gifts.db` in Docker) | SQLite file. Put it on a mounted volume. |
 | `PHOTO_DIR`    | `<DB dir>/photos`          | Where resized photos are stored. |
-| `BACKUP_DIR`   | `<DB dir>/backups`         | Where nightly backups go. |
+| `BACKUP_DIR`   | `<DB dir>/backups`         | Where backups go: nightly and manual snapshots, plus a `photos/` mirror. |
 | `BACKUP_KEEP`  | `30`                       | How many automatic (nightly/startup) backups to keep. |
 | `BACKUP_KEEP_MANUAL` | `30`                 | How many manual (**Back up now**) backups to keep. |
 | `BACKUP_TIME`  | `03:30`                    | Local time (`HH:MM`) for the nightly backup, or `off`. |
@@ -144,6 +160,10 @@ The app needs HTTPS, which your proxy provides, to be installable.
 Christmas. Otherwise it defaults to the event you used last. Year defaults to
 this year, except that Christmas gifts entered in January default to *last*
 year's Christmas. You can change either with one tap.
+
+**Other occasions.** Choosing **Other** shows a field for the occasion
+("Easter", "Father's Day"). Your most-used past occasions appear as chips
+under it and narrow as you type; tap one to fill it in.
 
 **From / To.** Start typing and tap a match. Names and aliases are matched
 anywhere in the name, ignoring case. Recently used people show up as dashed
@@ -235,6 +255,7 @@ back up from the shell:
 ```bash
 docker compose exec giftlog python -m app.backup          # manual pool
 docker compose exec giftlog python -m app.backup --auto   # automatic pool
+docker exec <container> python -m app.backup              # without Compose
 ```
 
 **Photos** are files, not part of the database. Every backup copies any new
@@ -305,14 +326,15 @@ MCP server. Interactive docs are at `/docs`.
 | `POST /api/gifts` | create; see below. The response includes `possible_duplicates` |
 | `GET/PUT/DELETE /api/gifts/{id}` | read / replace / delete. Send the gift's `version` with a PUT to get a `409` (with the current gift) if someone changed it in between |
 | `POST/DELETE /api/gifts/{id}/photo` | upload (multipart `file`) or remove a photo |
-| `GET /api/people`, `POST /api/people` `{name, kind?, member_ids?}` | list / create people or groups (`kind`: `person` or `group`) |
+| `GET /api/people`, `POST /api/people` `{name, kind?, member_ids?}` | list (most frequent/recent first; each entry has `score` and `last_year`) / create people or groups (`kind`: `person` or `group`) |
 | `GET/PATCH/DELETE /api/people/{id}` | read / rename, edit notes or convert `kind` / delete (only if they have no gifts) |
 | `POST /api/people/{group_id}/members` `{person_id}`, `DELETE /api/people/{group_id}/members/{person_id}` | add / remove a group member |
 | `POST /api/people/{id}/aliases` `{alias}` | add alias |
 | `DELETE /api/aliases/{id}` | remove alias (its gifts move to the person's own name) |
 | `POST /api/people/{id}/merge` `{source_id}` | merge `source_id` into `id` (both must be people, or both groups) |
 | `GET /api/people/suggest?q=` / `GET /api/people/recent?side=from\|to` | typeahead / recent |
-| `GET /api/export.csv`, `POST /api/backup`, `GET /api/health` | data safety |
+| `GET /api/export.csv`, `POST /api/backup`, `GET /api/backups` | CSV export / write a manual backup / list both backup pools |
+| `GET /api/health`, `GET /api/meta` | schema version / signed-in user, defaults and past occasions for the form |
 
 Create a gift by name. `create_missing` adds unknown people instead of
 returning a 422:
@@ -329,10 +351,20 @@ curl -X POST https://gifts.example.com/api/gifts \
 `event_note` such as "Easter". You can pass `from_alias_ids` / `to_person_ids`
 instead of names.
 
-Scripts have to get past the proxy. Either use an Authentik token or service
-account, or call the container directly from inside the Docker network
-(`http://giftlog:8000`) and set `X-authentik-username` yourself to label the
-entries.
+**Scripts and agents** go through the proxy like everyone else. In Authentik,
+create a service account (for example `giftlog-agent`), give it access to the
+application, and create an **app password** for it. The proxy accepts that as
+HTTP Basic auth, which requires "Intercept header authentication" on the
+provider (the default):
+
+```bash
+curl -u "giftlog-agent:$APP_PASSWORD" https://gifts.example.com/api/gifts?q=lego
+```
+
+Changes made this way show `entered_by` / `updated_by` as the service account.
+Don't call the container directly with a hand-written `X-authentik-username`:
+that header is the app's only notion of identity, so anything that can reach
+port 8000 can pretend to be anyone.
 
 ## Development
 
