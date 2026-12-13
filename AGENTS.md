@@ -239,6 +239,17 @@ Things that went wrong or nearly did while building this. Each is a rule now.
   while the pane is hidden it doesn't fire focus/blur or resize events. If an
   event-driven check fails there, dispatch the event yourself to test the
   logic, and leave the final check to a real phone.
+- An expired auth-proxy session looked like a network outage ("Can't reach
+  the server") for days. `fetch()` follows the proxy's redirect to the login
+  domain, and the cross-origin response is blocked (CORS) and thrown as a
+  `TypeError`. `api()` therefore uses `redirect: "manual"`. An
+  `opaqueredirect`, 401 or HTML response means signed out, and `Auth`
+  re-signs in with a full page load (saving and restoring the form; outbox
+  entries upload afterwards). Don't remove that option.
+  - To test it, put the app behind a fake proxy that redirects to a
+    *different origin*, and only signs back in on a real page load
+    (`Sec-Fetch-Mode: navigate`), like Authentik. Otherwise the test passes
+    for the wrong reason.
 - Without `Cache-Control`, browsers reuse stale `app.js`/`style.css`. If a UI
   change doesn't show up after reload, suspect caching before your code.
 

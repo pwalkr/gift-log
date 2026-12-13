@@ -57,7 +57,11 @@ async function api(path, { method = "GET", body, timeout = 15000, signal } = {})
     if (signal.aborted) ctrl.abort();
     else signal.addEventListener("abort", () => ctrl.abort(), { once: true });
   }
-  const opts = { method, signal: ctrl.signal, credentials: "same-origin", headers: {} };
+  // redirect: "manual": the API never redirects, but the auth proxy does when
+  // the session has expired (to the login page, usually on another domain).
+  // Followed automatically, that cross-origin redirect fails like a network
+  // error ("Can't reach the server"); not followed, it's recognisable.
+  const opts = { method, signal: ctrl.signal, credentials: "same-origin", headers: {}, redirect: "manual" };
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) {
     opts.body = JSON.stringify(body);
@@ -73,12 +77,18 @@ async function api(path, { method = "GET", body, timeout = 15000, signal } = {})
   } finally {
     clearTimeout(timer);
   }
+  if (res.type === "opaqueredirect" || res.status === 401 || res.status === 407) {
+    Auth.expired();
+    throw new ApiError("auth", res.status, Auth.MESSAGE);
+  }
   setOnline(true);
+  Auth.ok();
   if (res.status === 204) return null;
   const isJson = (res.headers.get("content-type") || "").includes("json");
-  // If the proxy session expired we get redirected to a login page (HTML).
-  if (!isJson && (res.redirected || res.ok)) {
-    throw new ApiError("auth", res.status, "Signed out — reload the app to sign in again");
+  // A login page served in place of the API (HTML, no redirect) also means signed out.
+  if (!isJson && res.ok) {
+    Auth.expired();
+    throw new ApiError("auth", res.status, Auth.MESSAGE);
   }
   let data = null;
   try { data = isJson ? await res.json() : null; } catch { /* ignore */ }
@@ -90,6 +100,8 @@ async function api(path, { method = "GET", body, timeout = 15000, signal } = {})
 }
 
 function setOnline(on) {
+  if (Auth.signedOut) return;  // "Signed out" wins over "Offline"
+  $("#conn-status").textContent = "Offline";
   $("#conn-status").hidden = on;
 }
 window.addEventListener("offline", () => setOnline(false));
@@ -520,6 +532,80 @@ function uploadPhoto(giftId, blob) {
   return api(`/api/gifts/${giftId}/photo`, { method: "POST", body: fd, timeout: 60000 });
 }
 
+/* ================================================================ sign-in */
+
+/** The auth proxy (Authentik) session can expire while the app stays open.
+ *  When that happens, a full page load goes through the proxy and normally
+ *  comes straight back signed in. API calls can't do that themselves, so:
+ *  save what's on screen, reload, and restore it afterwards. Entries waiting
+ *  to upload are already kept in the outbox (localStorage). */
+const Auth = {
+  MESSAGE: "You’ve been signed out. Gifts you save are kept on this phone until you sign in again.",
+  RESUME: "giftlog.resume",  // sessionStorage: screen state saved before reloading
+  LAST: "giftlog.reauthAt",  // sessionStorage: when we last reloaded to sign in
+  signedOut: false,
+  lastOk: Date.now(),
+
+  ok() {
+    this.lastOk = Date.now();
+    if (!this.signedOut) return;
+    this.signedOut = false;
+    $("#conn-status").hidden = true;
+  },
+
+  expired() {
+    if (this.signedOut) return;
+    this.signedOut = true;
+    $("#conn-status").textContent = "Signed out";
+    $("#conn-status").hidden = false;
+    // Reload straight away unless that would interrupt something, or we only
+    // just tried (then the proxy may need an interactive login: let them tap).
+    const busy = document.querySelector("dialog[open]") ||
+      (document.activeElement && document.activeElement.matches("input, textarea"));
+    const recent = Date.now() - (+sessionStorage.getItem(this.LAST) || 0) < 60000;
+    if (!busy && !recent) return this.signIn();
+    toast(this.MESSAGE, { warn: true, ms: 10 * 60 * 1000, action: "Sign in", onAction: () => this.signIn() });
+  },
+
+  signIn() {
+    // If a save is in progress, let it finish first (it queues the gift in
+    // the outbox and clears the form); otherwise the restored form would
+    // show a gift that is also waiting to upload.
+    if (App.saving) { setTimeout(() => this.signIn(), 100); return; }
+    sessionStorage.setItem(this.LAST, String(Date.now()));
+    try {
+      sessionStorage.setItem(this.RESUME, JSON.stringify({
+        at: Date.now(),
+        editing: App.editing,
+        form: App.formState(),
+      }));
+    } catch { /* storage full: reload anyway; the outbox is separate */ }
+    location.reload();
+  },
+
+  /** After a sign-in reload, put the Add form back as it was. */
+  resume() {
+    let r = null;
+    try { r = JSON.parse(sessionStorage.getItem(this.RESUME) || "null"); } catch { /* ignore */ }
+    sessionStorage.removeItem(this.RESUME);
+    if (!r || Date.now() - r.at > 15 * 60 * 1000) return;
+    if (r.editing) App.enterEdit(r.editing);
+    if (r.editing || App.page === "add") App.setFormState(r.form);
+  },
+
+  /** Back in the foreground after a while: check the session before the user
+   *  starts typing, and upload anything waiting. */
+  async onVisible() {
+    if (document.visibilityState !== "visible") return;
+    if (Date.now() - this.lastOk > 5 * 60 * 1000) {
+      try { await api("/api/health", { timeout: 8000 }); } catch { /* handled in api() */ }
+    }
+    if (!this.signedOut && Outbox.load().length) Outbox.flush();
+  },
+};
+document.addEventListener("visibilitychange", () => Auth.onVisible());
+window.addEventListener("pageshow", (e) => { if (e.persisted) Auth.onVisible(); });
+
 /* ================================================================ service worker */
 
 /** Offline caching is for the installed app on its real (HTTPS) host only.
@@ -629,9 +715,8 @@ const App = {
       if (!localStorage.getItem("giftlog.lastEvent") && !this.isChristmasSeason() && this.meta.last_event) {
         this.setEvent(this.meta.last_event);
       }
-    } catch (e) {
-      if (e.kind === "auth") toast(e.message, { warn: true, ms: 15000, action: "Reload", onAction: () => location.reload() });
-    }
+    } catch { /* api() handles signed-out; offline is shown in the header */ }
+    Auth.resume();
     this.from.loadRecent();
     this.to.loadRecent();
     Outbox.flush();
@@ -855,7 +940,8 @@ const App = {
       localStorage.setItem("giftlog.lastEvent", s.event);
       this.resetForm();
       $("#item").focus();
-      toast(`${e.message} — “${payload.item}” kept on this phone and will upload automatically`, {
+      const why = e.kind === "auth" ? "Signed out" : e.message;
+      toast(`${why} — “${payload.item}” kept on this phone and will upload automatically`, {
         warn: true, ms: 7000, action: "Undo",
         onAction: () => { Outbox.remove(payload.client_id); this.restoreAfterUndo(s); },
       });

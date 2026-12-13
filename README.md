@@ -140,8 +140,17 @@ to each request, and the app saves that value as `entered_by` on new gifts.
    only. Alternatively, drop `ports:` and attach the container to your proxy's
    Docker network.
 
-If your Authentik session expires while the app is open, saves go to the
-on-phone outbox (see below) and the app tells you to reload to sign in again.
+**Session expiry.** The installed app can stay open for days, longer than the
+proxy session. When the session runs out:
+- If you aren't in the middle of typing, the app reloads itself through
+  Authentik. With a valid Authentik login, that comes straight back signed in.
+- If you are typing, the header shows **Signed out** with a **Sign in** button.
+- Either way, the form is kept, and gifts saved in the meantime wait in the
+  on-phone outbox and upload afterwards.
+
+To make this rarer, raise the proxy provider's **Token validity**, and keep the
+Authentik login itself long-lived, for example with "Stay signed in" on the
+login stage. Then renewing is silent instead of asking for a password.
 
 ## Add to Home screen (Android, Chrome)
 
