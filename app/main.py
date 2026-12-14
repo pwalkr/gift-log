@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import activity, db
 from . import backup as backup_mod
 from . import gifts as gifts_mod
+from . import ideas as ideas_mod
 from . import people as people_mod
 from . import search as search_mod
 from .config import Settings
@@ -109,6 +110,29 @@ class AliasIn(BaseModel):
 
 class MergeIn(BaseModel):
     source_id: int
+
+
+class IdeaIn(BaseModel):
+    person_id: int  # a person or a group
+    item: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    ordered: bool = False
+    wrapped: bool = False
+    # Idempotency key: re-POSTing the same client_id returns the existing idea.
+    client_id: str | None = Field(None, max_length=64)
+
+
+class IdeaPatch(BaseModel):
+    item: str | None = Field(None, min_length=1, max_length=500, pattern=r"\S")
+    ordered: bool | None = None
+    wrapped: bool | None = None
+
+
+class GiveIn(BaseModel):
+    """The occasion an idea was given for."""
+
+    year: int = Field(ge=1900, le=2200)
+    event: Literal["Birthday", "Christmas", "Other"]
+    event_note: str = Field("", max_length=200)
 
 
 # ------------------------------------------------------------------ app
@@ -422,6 +446,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "public, max-age=31536000, immutable"},
         )
 
+    # ---------------------------------------------------------- ideas (Plan page)
+
+    @app.get("/api/ideas")
+    def list_ideas(conn=Depends(get_conn)):
+        """People and groups with gift ideas: open ones, and those given recently."""
+        return ideas_mod.list_plan(conn)
+
+    @app.post("/api/ideas", status_code=201)
+    def create_idea(body: IdeaIn, request: Request, response: Response, conn=Depends(get_conn)):
+        with db.transaction(conn):
+            idea_id = ideas_mod.find_by_client_id(conn, body.client_id)
+            if idea_id is not None:
+                response.status_code = 200  # idempotent replay
+            else:
+                idea_id = ideas_mod.create_idea(conn, body.model_dump(), current_user(request))
+            return ideas_mod.get_idea(conn, idea_id)
+
+    @app.patch("/api/ideas/{idea_id}")
+    def patch_idea(idea_id: int, body: IdeaPatch, conn=Depends(get_conn)):
+        with db.transaction(conn):
+            ideas_mod.update_idea(conn, idea_id, body.item, body.ordered, body.wrapped)
+            return ideas_mod.get_idea(conn, idea_id)
+
+    @app.delete("/api/ideas/{idea_id}", status_code=204)
+    def delete_idea(idea_id: int, conn=Depends(get_conn)):
+        with db.transaction(conn):
+            ideas_mod.delete_idea(conn, idea_id)
+
+    @app.delete("/api/people/{person_id}/ideas")
+    def clear_ideas(
+        person_id: int,
+        through_id: int = Query(description="newest idea id to delete; later ones are kept"),
+        conn=Depends(get_conn),
+    ):
+        """Take a person or group off the plan. Gifts already in the log stay."""
+        with db.transaction(conn):
+            return {"removed": ideas_mod.clear_person(conn, person_id, through_id)}
+
+    @app.post("/api/ideas/{idea_id}/give")
+    def give_idea(idea_id: int, body: GiveIn, request: Request, conn=Depends(get_conn)):
+        """Add the idea to the gift log. Delete the resulting gift to undo."""
+        with db.transaction(conn):
+            gift_id = ideas_mod.give(conn, idea_id, body.model_dump(), current_user(request))
+            return {
+                "idea": ideas_mod.get_idea(conn, idea_id),
+                "gift_id": gift_id,
+                "possible_duplicates": gifts_mod.possible_duplicates(conn, gift_id),
+            }
+
     # ---------------------------------------------------------- activity
 
     @app.get("/api/activity")
@@ -468,7 +541,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # The page is a single-page app: "/" is the home screen and each page has
     # its own URL so it can be linked, bookmarked or used as a PWA shortcut.
-    PAGES = ("/", "/add", "/search", "/people", "/activity")
+    PAGES = ("/", "/add", "/plan", "/search", "/people", "/activity")
 
     def index():
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})

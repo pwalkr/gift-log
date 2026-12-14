@@ -302,3 +302,53 @@ dialog.ask::backdrop { background: rgb(0 0 0 / .5); }
 .act-time { color: var(--muted); font-size: .8rem; white-space: nowrap; margin-left: 4px; }
 .act-run { margin-left: 18px; display: grid; gap: 6px; }
 #activity-more { margin-top: 12px; }
+
+/* ------------------------------------------------------------ plan */
+.plan-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; }
+.plan-head .page-title { margin: 0; }
+.plan-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 4px 14px; margin: 0 0 12px;
+}
+.plan-card h3 { margin: 0; font-size: 1.1rem; }
+.plan-top { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 52px; padding: 0;
+  border: 0; background: none; text-align: left; font-weight: inherit; }
+.plan-top::before { content: "▾"; color: var(--muted); width: 14px; flex: none; }
+.plan-top[aria-expanded="false"]::before { content: "▸"; }
+.plan-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plan-top .muted { white-space: nowrap; font-weight: 400; }
+.idea { border-bottom: 1px solid var(--border); padding: 4px 0 12px; }
+.idea-top { display: flex; align-items: center; }
+.idea-item {
+  flex: 1; min-width: 0; min-height: var(--tap); padding: 4px 0; border: 0; background: none;
+  text-align: left; font-weight: 600; overflow-wrap: anywhere;
+}
+.idea-x { width: var(--tap); height: var(--tap); margin-right: -14px; flex: none; border: 0; background: none;
+  color: var(--muted); font-size: 1.3rem; }
+.idea-actions { display: flex; gap: 6px; }
+.idea-check, .idea-give {
+  flex: 1 1 auto; min-height: var(--tap); padding: 0 8px; border-radius: 12px; font-size: .95rem; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap;
+}
+.idea-check { border: 1.5px solid var(--border); background: none; color: var(--muted); }
+.idea-check .box {
+  width: 20px; height: 20px; flex: none; border: 2px solid currentColor; border-radius: 6px;
+  display: grid; place-items: center; font-size: .85rem; line-height: 1;
+}
+.idea-check[aria-checked="true"] { color: var(--ok); border-color: currentColor; }
+.idea-check[aria-checked="true"] .box::after { content: "✓"; font-weight: 800; }
+.idea-give { border: 0; background: var(--accent-soft); color: var(--accent); }
+.idea-check:disabled, .idea-give:disabled { opacity: .55; }
+.idea-add { display: flex; gap: 8px; margin: 12px 0 10px; }
+.plan-given summary { color: var(--muted); font-weight: 600; font-size: .92rem; min-height: var(--tap);
+  display: flex; align-items: center; cursor: pointer; }
+.plan-given summary::before { content: "▸"; margin-right: 8px; }
+.plan-given[open] summary::before { content: "▾"; }
+.given-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%;
+  min-height: var(--tap); border: 0; background: none; padding: 4px 0; text-align: left; }
+.given-row span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.given-row .muted { white-space: nowrap; }
+.give-form .year-stepper { justify-content: center; margin: 12px 0; }
+.give-form .btn.primary { width: 100%; margin-top: 12px; }
+.plan-remove { display: block; margin: 0 0 2px auto; min-height: var(--tap); padding: 0;
+  color: var(--muted); font-size: .92rem; font-weight: 600; }

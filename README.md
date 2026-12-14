@@ -206,6 +206,7 @@ and each page has its own address you can bookmark or share:
 | Address | Page |
 |---|---|
 | `/add` | Add a gift |
+| `/plan` | Gift ideas per person or group: ordered, wrapped, given |
 | `/search` | Search; `/search?q=from nana 2025` opens with that search filled in |
 | `/people` | People, export and backups |
 | `/activity` | Recent additions, edits and removals |
@@ -249,6 +250,23 @@ itself, not split between its members.
   group, and convert a person to a group or back. Converting keeps all gifts.
   A group can't contain another group, so a person who becomes a group leaves
   their groups, and a group that becomes a person loses its member list.
+
+**Plan.** Keep gift ideas for a person or group, before they're gifts. Tap
+**+ Person or group** to start a list, then add ideas to it.
+
+- Tap a name to collapse that list to one line with its progress. The phone
+  remembers which ones are collapsed.
+- Tick **Ordered** and **Wrapped** as you go. Tap an idea's text to edit it, or
+  **×** to remove it (with Undo).
+- **Remove from plan** at the bottom of a card deletes that person's ideas,
+  after asking. Gifts already in the log stay.
+- **Give** asks for the occasion and adds the idea to the gift log. From
+  stays empty; open the gift to add who it's from, notes or a photo.
+- Given ideas move to a **Given** list for 90 days; after that they're only in
+  the gift log. Deleting the gift puts the idea back on the plan.
+- Everyone who can sign in sees every idea, including ideas for themselves.
+- Merging people moves their ideas. A person who still has ideas can't be
+  deleted.
 
 **Activity.** The Activity page lists recent changes, newest first, grouped by
 day:
@@ -408,6 +426,10 @@ MCP server. Interactive docs are at `/docs`.
 | `POST /api/people/{id}/merge` `{source_id}` | merge `source_id` into `id` (both must be people, or both groups) |
 | `GET /api/people/suggest?q=` / `GET /api/people/recent?side=from\|to` | typeahead / recent |
 | `GET /api/export.csv`, `POST /api/backup`, `GET /api/backups` | CSV export / write a manual backup / list both backup pools |
+| `GET /api/ideas`, `POST /api/ideas` `{person_id, item, ordered?, wrapped?, client_id?}` | gift ideas grouped by person/group / add one |
+| `PATCH/DELETE /api/ideas/{id}` `{item?, ordered?, wrapped?}` | change only the fields sent / remove |
+| `DELETE /api/people/{id}/ideas?through_id=` | take someone off the plan: delete their ideas up to that idea id |
+| `POST /api/ideas/{id}/give` `{year, event, event_note?}` | add the idea to the gift log (safe to repeat); returns `gift_id` |
 | `GET /api/activity?limit=&before=` | recent changes, newest first; page with `before` = `next_before`. Each entry has `user`, `entity` (gift/person), `action`, a `data` snapshot, and `exists` |
 | `GET /api/health`, `GET /api/meta` | schema version / signed-in user, defaults and past occasions for the form |
 

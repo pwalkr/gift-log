@@ -72,7 +72,7 @@ def test_migration_backfills_existing_gifts(tmp_path):
             "INSERT INTO gift_to (gift_id, person_id) SELECT ?, id FROM people WHERE name='Emma'",
             (gid,),
         )
-    assert db.migrate(conn) == [4]
+    assert db.migrate(conn) == [4, 5]
     rows = [dict(r) for r in conn.execute("SELECT * FROM activity ORDER BY id")]
     assert [(r["action"], json.loads(r["data"])["gift"]["item"]) for r in rows] == [
         ("add", "Kite"),

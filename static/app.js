@@ -665,7 +665,7 @@ function watchKeyboard() {
 
 // Each page has its own URL ("/" is the home screen). The server serves the
 // same index.html for all of them; see PAGES in app/main.py.
-const PAGES = ["home", "add", "search", "people", "activity"];
+const PAGES = ["home", "add", "plan", "search", "people", "activity"];
 const pathFor = (page) => (page === "home" ? "/" : `/${page}`);
 const pageFromPath = (path) => {
   const name = path.replace(/^\/+|\/+$/g, "") || "home";
@@ -701,6 +701,7 @@ const App = {
     Search.init();
     People.init();
     Activity.init();
+    Plan.init();
 
     watchKeyboard();
 
@@ -764,6 +765,7 @@ const App = {
     if (name === "search") { Search.run(); if (focus) $("#q").focus({ preventScroll: true }); }
     if (name === "people") People.load();
     if (name === "activity") Activity.load();
+    if (name === "plan") Plan.load();
   },
 
   /* ---------------- year / event */
@@ -991,7 +993,7 @@ const App = {
   enterEdit(g) {
     if (!this.editing) {
       this.draft = this.formState();
-      this.returnTo = ["activity", "people"].includes(this.page) ? this.page : "search";
+      this.returnTo = ["activity", "people", "plan"].includes(this.page) ? this.page : "search";
     }
     this.editing = g;
     this.tab("add");
@@ -1213,6 +1215,267 @@ function card(g) {
       g.notes ? h("div", { class: "notes" }, g.notes) : null),
     g.photo_url ? h("img", { src: g.photo_url, alt: "", loading: "lazy" }) : null);
 }
+
+/* ================================================================ plan */
+
+const Plan = {
+  people: [],   // from the server: people/groups with ideas
+  picked: [],   // chosen here but without ideas yet
+  drafts: {},   // person id -> {text, client_id}: typed but not added
+  openGiven: new Set(),
+  collapsed: new Set(),  // person ids, remembered on this device
+  COLLAPSED: "giftlog.planCollapsed",
+  KEY: "giftlog.plan",  // sessionStorage, so a sign-in reload loses nothing typed
+
+  init() {
+    try {
+      const s = JSON.parse(sessionStorage.getItem(this.KEY) || "{}");
+      this.picked = s.picked || [];
+      this.drafts = s.drafts || {};
+    } catch { /* ignore */ }
+    try { this.collapsed = new Set(JSON.parse(localStorage.getItem(this.COLLAPSED) || "[]")); } catch { /* ignore */ }
+    $("#plan-pick").addEventListener("click", () => this.pick());
+  },
+
+  remember() {
+    try { sessionStorage.setItem(this.KEY, JSON.stringify({ picked: this.picked, drafts: this.drafts })); }
+    catch { /* storage full: only matters across a reload */ }
+  },
+
+  async load() {
+    try {
+      this.people = await api("/api/ideas");
+      this.picked = this.picked.filter((p) => !this.people.some((x) => x.id === p.id));
+      this.remember();
+      $("#plan-error").hidden = true;
+      this.render();
+    } catch (e) {
+      $("#plan-error").textContent = e.message;
+      $("#plan-error").hidden = false;
+      this.render();
+    }
+  },
+
+  setCollapsed(id, on) {
+    if (on) this.collapsed.add(id); else this.collapsed.delete(id);
+    try { localStorage.setItem(this.COLLAPSED, JSON.stringify([...this.collapsed])); } catch { /* not critical */ }
+    this.render();
+  },
+
+  /** Newly picked people first (that's where you're about to type). */
+  cards() { return [...this.picked.map((p) => ({ ...p, ideas: [] })), ...this.people]; },
+
+  async pick() {
+    const p = await pickPerson("Who are you planning for?");
+    if (!p) return;
+    if (!this.cards().some((c) => c.id === p.id)) {
+      this.picked.unshift({ id: p.id, name: p.name, kind: p.kind });
+      this.remember();
+    }
+    this.setCollapsed(p.id, false);  // open and ready to type; also renders
+    this.focusInput(p.id);
+  },
+
+  input: (id) => $(`#plan-list [data-person="${id}"] .idea-add input`),
+  focusInput(id) {
+    const el = this.input(id);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.closest(".plan-card").scrollIntoView({ block: "nearest" });
+  },
+
+  async add(person, form) {
+    const input = $("input", form), btn = $("button", form);
+    const item = input.value.trim();
+    if (!item) return input.focus();
+    if (btn.disabled) return;
+    // Same client_id if this exact text is retried, so it's never added twice.
+    const draft = this.drafts[person.id] || {};
+    const clientId = draft.client_id && draft.sent === item ? draft.client_id : uuid();
+    this.drafts[person.id] = { text: item, sent: item, client_id: clientId };
+    this.remember();
+    btn.disabled = true;
+    try {
+      await api("/api/ideas", { method: "POST", body: { person_id: person.id, item, client_id: clientId } });
+      delete this.drafts[person.id];
+      input.value = "";
+      this.remember();
+      await this.load();
+      this.focusInput(person.id);
+    } catch (e) {
+      toast(`Not added: ${e.message}`, { warn: true });  // the text stays in the field
+    } finally {
+      btn.disabled = false;
+    }
+  },
+
+  async toggle(idea, field, btn) {
+    const on = !idea[field];
+    btn.disabled = true;
+    btn.setAttribute("aria-checked", String(on));
+    try {
+      Object.assign(idea, await api(`/api/ideas/${idea.id}`, { method: "PATCH", body: { [field]: on } }));
+    } catch (e) {
+      toast(`Not saved: ${e.message}`, { warn: true });
+      if (e.status === 404) return this.load();
+    }
+    this.render();
+  },
+
+  async rename(idea) {
+    const item = await askText("Edit idea", { value: idea.item, ok: "Save" });
+    if (!item || item === idea.item) return;
+    try {
+      await api(`/api/ideas/${idea.id}`, { method: "PATCH", body: { item } });
+      this.load();
+    } catch (e) { toast(`Not saved: ${e.message}`, { warn: true }); }
+  },
+
+  async remove(person, idea) {
+    try {
+      await api(`/api/ideas/${idea.id}`, { method: "DELETE" });
+    } catch (e) {
+      if (e.status !== 404) return toast(`Not removed: ${e.message}`, { warn: true });
+    }
+    await this.load();
+    toast(`Removed “${idea.item}”`, { action: "Undo", ms: 8000, onAction: async () => {
+      try {
+        await api("/api/ideas", { method: "POST", body: {
+          person_id: person.id, item: idea.item, ordered: idea.ordered, wrapped: idea.wrapped } });
+        this.load();
+      } catch (e) { toast(`Couldn’t undo: ${e.message}`, { warn: true }); }
+    } });
+  },
+
+  /** Take a person or group off the plan, with all their ideas. */
+  async removePerson(p) {
+    const open = p.ideas.filter((i) => !i.gift_id).length;
+    if (open && !(await askConfirm(
+      `Remove ${p.name} from the plan? This deletes ${open === 1 ? "1 idea" : `${open} ideas`} and can’t be undone. Gifts already in the log stay.`,
+      { ok: "Remove", danger: true }))) return;
+    if (p.ideas.length) {
+      const through = Math.max(...p.ideas.map((i) => i.id));
+      try { await api(`/api/people/${p.id}/ideas?through_id=${through}`, { method: "DELETE" }); }
+      catch (e) { return toast(`Not removed: ${e.message}`, { warn: true }); }
+    }
+    this.picked = this.picked.filter((x) => x.id !== p.id);
+    delete this.drafts[p.id];
+    this.remember();
+    await this.load();
+    toast(`Removed ${p.name} from the plan`);
+  },
+
+  /** Ask for the occasion, then add the idea to the gift log. */
+  give(person, idea) {
+    let event = App.defaultEvent();
+    let year = App.defaultYear(event);
+    const note = h("input", { class: "input", placeholder: "Occasion (e.g. Easter)", maxlength: 200, autocapitalize: "words" });
+    const yearLabel = h("strong", { "aria-live": "polite" }, String(year));
+    const step = (n) => () => { year += n; yearLabel.textContent = String(year); };
+    const seg = h("div", { class: "seg", role: "radiogroup", "aria-label": "Event" });
+    const paint = () => {
+      seg.replaceChildren(...["Christmas", "Birthday", "Other"].map((ev) => h("button", {
+        type: "button", role: "radio", "aria-checked": String(ev === event),
+        onclick: () => { event = ev; paint(); },
+      }, ev)));
+      note.hidden = event !== "Other";
+    };
+    paint();
+    const err = h("div", { class: "error", role: "alert", hidden: true });
+    const ok = h("button", { class: "btn primary" }, "Add to gift log");
+    const form = h("form", { class: "give-form", onsubmit: async (e) => {
+      e.preventDefault();
+      if (ok.disabled) return;
+      ok.disabled = true;
+      try {
+        const r = await api(`/api/ideas/${idea.id}/give`, { method: "POST",
+          body: { year, event, event_note: event === "Other" ? note.value.trim() : "" } });
+        Dialog.close();
+        Search.stale = true;
+        await this.load();
+        const dup = r.possible_duplicates.length ? " — looks like it was already logged" : "";
+        toast(`Added “${idea.item}” to the gift log${dup}`, { action: "Undo", ms: 8000, warn: !!dup, onAction: async () => {
+          try { await api(`/api/gifts/${r.gift_id}`, { method: "DELETE" }); this.load(); }
+          catch (e2) { toast(`Couldn’t undo: ${e2.message}`, { warn: true }); }
+        } });
+      } catch (e2) {
+        err.textContent = `Not added: ${e2.message}`;
+        err.hidden = false;
+      } finally { ok.disabled = false; }
+    } },
+      h("p", {}, h("strong", {}, idea.item), " to ", icon(person), person.name),
+      seg,
+      h("div", { class: "year-stepper", role: "group", "aria-label": "Year" },
+        h("button", { type: "button", class: "icon-btn", "aria-label": "Previous year", onclick: step(-1) }, "−"),
+        yearLabel,
+        h("button", { type: "button", class: "icon-btn", "aria-label": "Next year", onclick: step(1) }, "+")),
+      note, err, ok);
+    Dialog.open(sheet("Give", form));
+  },
+
+  async openGift(idea) {
+    try { App.enterEdit(await api(`/api/gifts/${idea.gift_id}`)); }
+    catch (e) { toast(e.message, { warn: true }); this.load(); }
+  },
+
+  check(idea, field, label) {
+    const btn = h("button", { type: "button", class: "idea-check", role: "checkbox",
+      "aria-checked": String(idea[field]), "aria-label": `${label}: ${idea.item}`,
+      onclick: () => this.toggle(idea, field, btn) }, h("span", { class: "box", "aria-hidden": "true" }), label);
+    return btn;
+  },
+
+  card(p) {
+    const open = p.ideas.filter((i) => !i.gift_id);
+    const given = p.ideas.filter((i) => i.gift_id);
+    const count = (f) => open.filter((i) => i[f]).length;
+    const progress = open.length
+      ? `${count("ordered")}/${open.length} ordered · ${count("wrapped")}/${open.length} wrapped`
+      : given.length ? `${given.length} given` : "";
+    const closed = this.collapsed.has(p.id);
+    const head = h("h3", {}, h("button", { type: "button", class: "plan-top", "aria-expanded": String(!closed),
+      onclick: () => {
+        this.setCollapsed(p.id, !closed);
+        $(`#plan-list [data-person="${p.id}"] .plan-top`).focus({ preventScroll: true });
+      } },
+      h("span", { class: "plan-name" }, icon(p), p.name), h("span", { class: "muted small" }, progress)));
+    const attrs = { class: "plan-card", "data-person": p.id, "aria-label": p.name };
+    if (closed) return h("section", attrs, head);
+    const input = h("input", { class: "input grow", placeholder: "Add an idea", "aria-label": `Add an idea for ${p.name}`,
+      maxlength: 500, autocapitalize: "sentences", autocomplete: "off", enterkeyhint: "done",
+      value: (this.drafts[p.id] || {}).text || "",
+      oninput: () => { this.drafts[p.id] = { ...this.drafts[p.id], text: input.value }; this.remember(); } });
+    const form = h("form", { class: "idea-add", onsubmit: (e) => { e.preventDefault(); this.add(p, form); } },
+      input, h("button", { class: "btn secondary" }, "Add"));
+    const details = given.length ? h("details", { class: "plan-given", open: this.openGiven.has(p.id),
+      ontoggle: () => { details.open ? this.openGiven.add(p.id) : this.openGiven.delete(p.id); } },
+      h("summary", {}, `Given (${given.length})`),
+      ...given.map((i) => h("button", { type: "button", class: "given-row", onclick: () => this.openGift(i) },
+        h("span", {}, `✓ ${i.item}`), h("span", { class: "muted small" }, Activity.occasion(i.gift))))) : null;
+    return h("section", attrs, head,
+      ...open.map((i) => h("div", { class: "idea" },
+        h("div", { class: "idea-top" },
+          h("button", { type: "button", class: "idea-item", title: "Edit", onclick: () => this.rename(i) }, i.item),
+          h("button", { type: "button", class: "idea-x", "aria-label": `Remove ${i.item}`, onclick: () => this.remove(p, i) }, "×")),
+        h("div", { class: "idea-actions" },
+          this.check(i, "ordered", "Ordered"), this.check(i, "wrapped", "Wrapped"),
+          h("button", { type: "button", class: "idea-give", "aria-label": `Give: ${i.item}`, onclick: () => this.give(p, i) }, "Give")))),
+      form, details,
+      h("button", { type: "button", class: "link-btn plan-remove", onclick: () => this.removePerson(p) }, "Remove from plan"));
+  },
+
+  render() {
+    // Rebuilding the list would drop the cursor from a half-typed idea.
+    const active = document.activeElement;
+    const typing = active && active.matches(".idea-add input")
+      ? { id: active.closest(".plan-card").dataset.person, at: active.selectionStart } : null;
+    const cards = this.cards();
+    $("#plan-list").replaceChildren(...(cards.length ? cards.map((p) => this.card(p))
+      : [h("p", { class: "empty" }, "No ideas yet. Pick a person or group to start a list.")]));
+    const el = typing && this.input(typing.id);
+    if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(typing.at, typing.at); }
+  },
+};
 
 /* ================================================================ activity */
 

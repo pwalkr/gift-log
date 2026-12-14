@@ -475,6 +475,7 @@ def merge_people(conn: sqlite3.Connection, target_id: int, source_id: int) -> No
         (target_id, source_id),
     )
     conn.execute("DELETE FROM gift_to WHERE person_id = ?", (source_id,))
+    conn.execute("UPDATE ideas SET person_id = ? WHERE person_id = ?", (target_id, source_id))
     if src["notes"].strip():
         notes = "\n".join(n for n in (tgt["notes"].strip(), src["notes"].strip()) if n)
         conn.execute("UPDATE people SET notes = ? WHERE id = ?", (notes, target_id))
@@ -487,6 +488,9 @@ def delete_person(conn: sqlite3.Connection, person_id: int) -> None:
         raise ValueError(
             f"{p['name']} is on {p['gifts_from'] + p['gifts_to']} gift(s); merge instead"
         )
+    ideas = conn.execute("SELECT count(*) FROM ideas WHERE person_id = ?", (person_id,)).fetchone()
+    if ideas[0]:
+        raise ValueError(f"{p['name']} has {ideas[0]} gift idea(s) on the Plan page; remove those")
     conn.execute("DELETE FROM people WHERE id = ?", (person_id,))
 
 

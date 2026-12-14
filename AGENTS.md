@@ -60,6 +60,7 @@ app/people.py      people, groups + aliases: lookup, typeahead, rename, aliases,
 app/search.py      parse_query() (pure) + search() (SQL) + hydrate()
 app/gifts.py       gift create/update/delete, version check (EditConflict),
                    possible duplicates, CSV export
+app/ideas.py       Plan page: gift ideas, ordered/wrapped, give() -> gift
 app/activity.py    activity log: snapshots, edit diffs, log(), recent()
 app/backup.py      online backup in two pools (auto/manual) + photo mirror +
                    prune + nightly scheduler; `python -m app.backup [--auto]`
@@ -67,7 +68,8 @@ app/config.py      Settings from env vars
 static/            index.html, app.js, style.css, sw.js, manifest: plain JS PWA, no build
 scripts/           import_csv.py (one-time Google Sheet import), make_icons.py
 tests/             test_parser, test_people, test_groups, test_conflicts,
-                   test_backup, test_activity, test_api, test_import (+ conftest)
+                   test_backup, test_activity, test_ideas, test_api, test_import
+                   (+ conftest)
 ```
 
 ### Data model
@@ -97,6 +99,11 @@ tests/             test_parser, test_people, test_groups, test_conflicts,
   - People changes are logged by the routes in `main.py` (`log_person`).
   - **Any new code path that changes a gift or person must log activity in
     the same transaction**, and get a test in `tests/test_activity.py`.
+- `ideas` (migration 005) belong to a person or group. "Given" means
+  `gift_id` is set: `ideas.give()` creates the gift through `create_gift()`
+  and links it, and deleting the gift re-opens the idea (`ON DELETE SET
+  NULL`). Ideas themselves aren't in the activity log. `merge_people()` moves
+  them, and `delete_person()` refuses while there are any.
 - `gifts_fts` is an external-content FTS5 table over `item` and `notes`,
   synced by triggers. Any new text column you want searchable needs a
   migration that changes the table and its triggers.
@@ -158,8 +165,8 @@ directly.
 - Don't infer "the keyboard is open" from focus. `watchKeyboard()` hides the
   tab bar only when a text field is focused *and* the viewport has shrunk.
   Focus fields from script with `{ preventScroll: true }`.
-- Pages have URLs: `/` (home), `/add`, `/search` (`?q=` kept in sync) and
-  `/people`. The server serves the same `index.html` for each (`PAGES` in
+- Pages have URLs: `/` (home), `/add`, `/plan`, `/search` (`?q=` kept in
+  sync), `/people` and `/activity`. The server serves the same `index.html` for each (`PAGES` in
   `app/main.py`); the client maps the path with `pageFromPath()`.
   - Switch pages with `App.tab(name, { nav })`: `"push"` when the user
     navigates, `"replace"` (the default) for moves the app makes itself,
@@ -199,7 +206,8 @@ directly.
   `conn` and `client` fixtures, which live in `tmp_path`.
 - Adding a migration changes the expected schema version. Update
   `test_health_and_migrations` and `test_migrations_idempotent` in
-  `test_api.py`, and the `migrate()` result asserted in `test_groups.py`.
+  `test_api.py`, and the `migrate()` results asserted in `test_groups.py` and
+  `test_activity.py`.
 - For UI changes, also run the dev server and check the flow at 390×844, on
   a **throwaway database** with made-up data. Tests don't cover the frontend.
 

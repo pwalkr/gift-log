@@ -39,7 +39,7 @@ def mk_gift(client, item, from_ids=(), to_ids=(), year=2025, event="Christmas", 
 
 def test_health_and_migrations(client, settings):
     r = client.get("/api/health")
-    assert r.json() == {"ok": True, "schema_version": 4}
+    assert r.json() == {"ok": True, "schema_version": 5}
     c = sqlite3.connect(settings.db_path)
     assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     c.close()
@@ -51,7 +51,7 @@ def test_migrations_idempotent(settings):
     create_app(settings)
     create_app(settings)
     c = sqlite3.connect(settings.db_path)
-    assert c.execute("SELECT count(*) FROM schema_version").fetchone()[0] == 4
+    assert c.execute("SELECT count(*) FROM schema_version").fetchone()[0] == 5
 
 
 def test_entered_by_from_authentik_header(client):
@@ -301,7 +301,7 @@ def test_app_files_must_be_revalidated(client):
 def test_pages_have_their_own_urls(client):
     """/, /add, /search and /people all serve the app; other paths are 404."""
     home = client.get("/")
-    for path in ("/", "/add", "/search", "/people", "/search?q=lego"):
+    for path in ("/", "/add", "/plan", "/search", "/people", "/search?q=lego"):
         r = client.get(path)
         assert r.status_code == 200, path
         assert r.headers["content-type"].startswith("text/html"), path
