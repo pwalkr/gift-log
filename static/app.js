@@ -1439,7 +1439,11 @@ const Plan = {
         $(`#plan-list [data-person="${p.id}"] .plan-top`).focus({ preventScroll: true });
       } },
       h("span", { class: "plan-name" }, icon(p), p.name), h("span", { class: "muted small" }, progress)));
-    const attrs = { class: "plan-card", "data-person": p.id, "aria-label": p.name };
+    // Red: something still to order. Yellow: all ordered. Green: all ordered and wrapped.
+    // Given ideas don't count; a card with no open ideas stays plain.
+    const status = !open.length ? "" : count("ordered") < open.length ? "todo"
+      : count("wrapped") < open.length ? "ordered" : "done";
+    const attrs = { class: "plan-card", "data-person": p.id, "data-status": status, "aria-label": p.name };
     if (closed) return h("section", attrs, head);
     const input = h("input", { class: "input grow", placeholder: "Add an idea", "aria-label": `Add an idea for ${p.name}`,
       maxlength: 500, autocapitalize: "sentences", autocomplete: "off", enterkeyhint: "done",

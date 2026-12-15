@@ -10,6 +10,9 @@
   --accent-soft: #f8e3e6;
   --danger: #b42318;
   --ok: #1f7a4d;
+  --plan-red: #d1343f;
+  --plan-yellow: #d9a400;
+  --plan-green: #2e9a5f;
   --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 4px 16px rgb(0 0 0 / .06);
   --radius: 14px;
   --tap: 48px;
@@ -28,6 +31,9 @@
     --accent-soft: #46222a;
     --danger: #ff8a80;
     --ok: #6fd3a0;
+    --plan-red: #ff6b75;
+    --plan-yellow: #f2c94c;
+    --plan-green: #5fcf8f;
     --shadow: 0 1px 2px rgb(0 0 0 / .4);
   }
 }
@@ -309,6 +315,14 @@ dialog.ask::backdrop { background: rgb(0 0 0 / .5); }
 .plan-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: var(--shadow); padding: 4px 14px; margin: 0 0 12px;
+}
+.plan-card[data-status="todo"] { --status: var(--plan-red); }
+.plan-card[data-status="ordered"] { --status: var(--plan-yellow); }
+.plan-card[data-status="done"] { --status: var(--plan-green); }
+.plan-card[data-status]:not([data-status=""]) {
+  border-color: color-mix(in srgb, var(--status) 55%, var(--border));
+  border-left: 6px solid var(--status); padding-left: 10px;
+  background: color-mix(in srgb, var(--status) 9%, var(--surface));
 }
 .plan-card h3 { margin: 0; font-size: 1.1rem; }
 .plan-top { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 52px; padding: 0;

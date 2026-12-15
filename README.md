@@ -256,6 +256,8 @@ itself, not split between its members.
 
 - Tap a name to collapse that list to one line with its progress. The phone
   remembers which ones are collapsed.
+- Each list is coloured by its open ideas: red while any isn't ordered, yellow
+  once all are ordered, green once all are ordered and wrapped.
 - Tick **Ordered** and **Wrapped** as you go. Tap an idea's text to edit it, or
   **×** to remove it (with Undo).
 - **Remove from plan** at the bottom of a card deletes that person's ideas,
